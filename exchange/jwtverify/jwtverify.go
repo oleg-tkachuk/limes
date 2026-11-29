@@ -7,7 +7,6 @@
 package jwtverify
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"maps"
@@ -15,12 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lestrrat-go/jwx/v4/jwa"
 	"github.com/lestrrat-go/jwx/v4/jwk"
-	"github.com/lestrrat-go/jwx/v4/jws"
 	"github.com/lestrrat-go/jwx/v4/jwt"
 
 	"github.com/oleg-tkachuk/limes/exchange"
+	"github.com/oleg-tkachuk/limes/exchange/internal/jose"
 
 	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/internal/errs"
@@ -53,26 +51,7 @@ const (
 // symmetric one would let anyone holding the key, the identity provider's
 // other clients among them, mint tokens. Each call returns a fresh slice:
 // changing it widens no Verifier's allow-list.
-func DefaultAlgorithms() []string {
-	return []string{"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA", "Ed25519"}
-}
-
-// keyKind is the key type an algorithm verifies with and, for an elliptic
-// curve, the curve.
-type keyKind struct {
-	typ   jwa.KeyType
-	curve jwa.EllipticCurveAlgorithm
-}
-
-// keyKinds are the keys each of DefaultAlgorithms() verifies with (RFC 7518
-// §3, RFC 8037, RFC 9864). An algorithm's signature is checked only under a
-// key of its kind, never under one another algorithm would use.
-var keyKinds = map[string]keyKind{
-	"RS256": {typ: jwa.RSA()}, "RS384": {typ: jwa.RSA()}, "RS512": {typ: jwa.RSA()},
-	"PS256": {typ: jwa.RSA()}, "PS384": {typ: jwa.RSA()}, "PS512": {typ: jwa.RSA()},
-	"ES256": {jwa.EC(), jwa.P256()}, "ES384": {jwa.EC(), jwa.P384()}, "ES512": {jwa.EC(), jwa.P521()},
-	"EdDSA": {jwa.OKP(), jwa.Ed25519()}, "Ed25519": {jwa.OKP(), jwa.Ed25519()},
-}
+func DefaultAlgorithms() []string { return jose.Algorithms() }
 
 // Config configures a Verifier.
 type Config struct {
@@ -194,17 +173,10 @@ func setClockSkew(cfg *Config) error {
 // exchange.ErrInvalidGrant; keys it cannot get are another error, the
 // server's.
 func (v *Verifier) VerifySubject(ctx context.Context, token string) (exchange.Subject, error) {
-	msg, err := jws.ParseString(token, jws.WithCompact())
-	if err != nil || len(msg.Signatures()) != 1 {
-		return exchange.Subject{}, fmt.Errorf("%w: %s", exchange.ErrInvalidGrant, notCompact)
+	headers, _, err := jose.ParseCompact(token, exchange.ErrInvalidGrant)
+	if err != nil {
+		return exchange.Subject{}, err
 	}
-	if !isJSONObject(msg.Payload()) {
-		// A payload that is itself a JWS, or anything but the claims set,
-		// would be unwrapped and verified a second time by jwt.ParseString
-		// under the outer header's key, past the typ and alg checked here.
-		return exchange.Subject{}, fmt.Errorf("%w: the payload is not a JSON object", exchange.ErrInvalidGrant)
-	}
-	headers := msg.Signatures()[0].ProtectedHeaders()
 	typ, _ := headers.Type()
 	if !slices.ContainsFunc(v.cfg.Types, func(t string) bool { return strings.EqualFold(t, typ) }) {
 		return exchange.Subject{}, fmt.Errorf("%w: typ %q is not one of %q", exchange.ErrInvalidGrant, typ, v.cfg.Types)
@@ -227,7 +199,7 @@ func (v *Verifier) VerifySubject(ctx context.Context, token string) (exchange.Su
 			}
 		}
 	}
-	key, err := keyFor(keys, kid, alg)
+	key, err := jose.KeyFor(keys, kid, alg, exchange.ErrInvalidGrant)
 	if err != nil {
 		return exchange.Subject{}, err
 	}
@@ -247,65 +219,8 @@ func (v *Verifier) VerifySubject(ctx context.Context, token string) (exchange.Su
 	return subjectOf(tok, v.cfg.ClientIDClaim)
 }
 
-// keyFor is the key of keys the header names by kid, if it is one alg
-// verifies with: of alg's key type and curve, and naming no other algorithm.
-// A key set may hold keys for several algorithms, and jwx would verify with
-// the algorithm a key names whatever the header says; the header's alg is
-// the one the configured algorithms admitted, so it is the one verified.
-func keyFor(keys jwk.Set, kid string, alg jwa.SignatureAlgorithm) (jwk.Key, error) {
-	if kid == "" {
-		return nil, fmt.Errorf("%w: no kid", exchange.ErrInvalidGrant)
-	}
-	key, ok := keys.LookupKeyID(kid)
-	if !ok {
-		return nil, fmt.Errorf("%w: kid %q is no key of the issuer's", exchange.ErrInvalidGrant, kid)
-	}
-	if named, ok := key.Algorithm(); ok && named.String() != alg.String() {
-		return nil, fmt.Errorf("%w: kid %q is a key for %q, not %q", exchange.ErrInvalidGrant, kid, named, alg)
-	}
-	if err := checkKeyKind(key, kid, alg); err != nil {
-		return nil, err
-	}
-	return key, nil
-}
-
-// checkKeyKind refuses a key, kid, of another type than alg verifies with,
-// or on another curve than alg needs.
-func checkKeyKind(key jwk.Key, kid string, alg jwa.SignatureAlgorithm) error {
-	kind := keyKinds[alg.String()]
-	if key.KeyType() != kind.typ {
-		return fmt.Errorf("%w: kid %q is a %s key, not one %q verifies with", exchange.ErrInvalidGrant, kid, key.KeyType(), alg)
-	}
-	if kind.curve == (jwa.EllipticCurveAlgorithm{}) {
-		return nil
-	}
-	c, ok := key.(interface {
-		Crv() (jwa.EllipticCurveAlgorithm, bool)
-	})
-	if !ok {
-		return fmt.Errorf("%w: kid %q names no curve", exchange.ErrInvalidGrant, kid)
-	}
-	if crv, ok := c.Crv(); !ok || crv != kind.curve {
-		return fmt.Errorf("%w: kid %q is not on %s, as %q needs", exchange.ErrInvalidGrant, kid, kind.curve, alg)
-	}
-	return nil
-}
-
-// jsonObjectOpen opens a JSON object, which an RFC 7519 claims set is.
-const jsonObjectOpen = '{'
-
 // isBlank reports whether s is empty or white space alone: a name of no one.
 func isBlank(s string) bool { return strings.TrimSpace(s) == "" }
-
-// notCompact is why a token that is not one compact JWS is refused.
-const notCompact = "not a compact JWS"
-
-// isJSONObject reports whether payload, white space aside, opens a JSON
-// object; the claims parser checks the rest.
-func isJSONObject(payload []byte) bool {
-	trimmed := bytes.TrimSpace(payload)
-	return len(trimmed) > 0 && trimmed[0] == jsonObjectOpen
-}
 
 // subjectOf is the Subject tok, a verified token, names. Its sub, jti and
 // client id name the user, the token and the client: one that is empty or
