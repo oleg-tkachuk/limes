@@ -69,6 +69,7 @@ var packages = []Package{
 	{"meter", catMetering},
 	{"exchange", catExchange},
 	{"exchange/jwtverify", catExchange},
+	{"exchange/clientauth", catExchange},
 	{"memstore", catStorage},
 	{"pgstore", catStorage},
 	{"pgstore/migrate", catStorage},

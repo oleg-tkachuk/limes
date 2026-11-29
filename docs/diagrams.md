@@ -21,7 +21,8 @@ so the root module resolves no driver, SDK or Biscuit library:
 - `otelmetric` — OpenTelemetry instruments around a `meter.UsageStore` and a
   `RevocationCache`;
 - `exchange` — OAuth 2.0 token exchange (RFC 8693) in front of an `Issuer`;
-  `exchange/jwtverify` verifies JWT subject tokens;
+  `exchange/jwtverify` verifies JWT subject tokens, `exchange/clientauth`
+  authenticates clients by `private_key_jwt`;
 - `biscuit` — the Biscuit form (`biscuit.Form`, a `TokenForm`) and offline
   `Attenuate`.
 
