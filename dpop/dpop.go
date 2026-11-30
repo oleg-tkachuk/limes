@@ -797,7 +797,9 @@ func decodeSegment(seg string, v any) error {
 // refused. It does not stop one tenant holding many capabilities — Delegate
 // mints them freely — from filling the cache with its proofs; past
 // MaxEntries the cache refuses every new id rather than forget one, since a
-// forgotten id could be replayed. Size MaxEntries for the busiest window.
+// forgotten id could be replayed. Size MaxEntries for the busiest window,
+// counting every other user of the cache: exchange/clientauth holds each
+// client's assertion ids for up to its MaxAge, longer than a proof's.
 // Server nonces (VerifierConfig.Nonces) do not bound it: an HMACNonces nonce
 // may back any number of proofs until it expires, so they bound how early a
 // proof is signed, not how many are.

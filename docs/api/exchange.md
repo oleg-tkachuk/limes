@@ -1184,6 +1184,10 @@ type Config struct {
 	// dpop.DefaultReplayEntriesPerHolder over DefaultMaxAge is some three a
 	// second. A client past it is answered 429
 	// temporarily_unavailable (Authenticate wraps dpop.ErrReplayQuota).
+	// A dpop.MemoryReplayCache shared with a dpop.Verifier must also have
+	// MaxEntries for every client's assertions, each held some five times
+	// as long as a proof by default: full, it refuses proofs and
+	// assertions alike. A cache of its own keeps the two apart.
 	// Required: without it a captured assertion is good until it expires.
 	Replay dpop.ReplayCache
 	// Algorithms are the JWS algorithms accepted, each named once. Empty:
