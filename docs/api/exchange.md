@@ -1177,11 +1177,12 @@ type Config struct {
 	Clients func(ctx context.Context, clientID string) (c RegisteredClient, found bool, err error)
 	// Replay refuses an assertion's jti seen before. It may be the cache a
 	// dpop.Verifier uses: an assertion's entries are kept apart from proofs',
-	// each client holding a share of its own for them. An entry lives until
-	// the assertion would be refused as stale, MaxAge and the skew at most,
-	// so a client's share must hold its peak requests over that time: the
-	// default dpop.DefaultReplayEntriesPerHolder over DefaultMaxAge is some
-	// three a second. A client past it is answered 429
+	// each client holding a share of its own for them. An entry lives
+	// dpop.ReplayClockSkew past the last instant the assertion is accepted,
+	// MaxAge, the skew and that margin at most, so a client's share must
+	// hold its peak requests over that time: the default
+	// dpop.DefaultReplayEntriesPerHolder over DefaultMaxAge is some three a
+	// second. A client past it is answered 429
 	// temporarily_unavailable (Authenticate wraps dpop.ErrReplayQuota).
 	// Required: without it a captured assertion is good until it expires.
 	Replay dpop.ReplayCache

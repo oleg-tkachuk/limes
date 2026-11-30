@@ -101,11 +101,12 @@ type Config struct {
 	Clients func(ctx context.Context, clientID string) (c RegisteredClient, found bool, err error)
 	// Replay refuses an assertion's jti seen before. It may be the cache a
 	// dpop.Verifier uses: an assertion's entries are kept apart from proofs',
-	// each client holding a share of its own for them. An entry lives until
-	// the assertion would be refused as stale, MaxAge and the skew at most,
-	// so a client's share must hold its peak requests over that time: the
-	// default dpop.DefaultReplayEntriesPerHolder over DefaultMaxAge is some
-	// three a second. A client past it is answered 429
+	// each client holding a share of its own for them. An entry lives
+	// dpop.ReplayClockSkew past the last instant the assertion is accepted,
+	// MaxAge, the skew and that margin at most, so a client's share must
+	// hold its peak requests over that time: the default
+	// dpop.DefaultReplayEntriesPerHolder over DefaultMaxAge is some three a
+	// second. A client past it is answered 429
 	// temporarily_unavailable (Authenticate wraps dpop.ErrReplayQuota).
 	// Required: without it a captured assertion is good until it expires.
 	Replay dpop.ReplayCache
@@ -345,7 +346,8 @@ func (a *Authenticator) verify(ctx context.Context, assertion string, alg jwa.Si
 }
 
 // recordOnce refuses an assertion older than MaxAge or seen before, and
-// records its jti for as long as it could otherwise be accepted.
+// records its jti for as long as any verifier whose clock agrees within
+// dpop.ReplayClockSkew could otherwise accept it.
 func (a *Authenticator) recordOnce(ctx context.Context, tok jwt.Token, key jwk.Key, clientID string) error {
 	until, err := a.acceptedUntil(tok, clientID)
 	if err != nil {
@@ -360,8 +362,11 @@ func (a *Authenticator) recordOnce(ctx context.Context, tok jwt.Token, key jwk.K
 		JKT:    replayNamespace + base64.RawURLEncoding.EncodeToString(thumbprint),
 		JTI:    jti,
 		Holder: replayNamespace + clientID,
-		// ExpiresAt bounds how long the entry holds its share.
-		ExpiresAt: until,
+		// ExpiresAt bounds how long the entry holds its share: ReplayClockSkew
+		// past the last instant the assertion is accepted, as the cache's
+		// contract asks, so a cache that drops it by a clock running ahead
+		// cannot let it through again while it is still accepted.
+		ExpiresAt: until.Add(dpop.ReplayClockSkew),
 	})
 	switch {
 	case errors.Is(err, dpop.ErrReplayQuota):
@@ -376,7 +381,7 @@ func (a *Authenticator) recordOnce(ctx context.Context, tok jwt.Token, key jwk.K
 	return nil
 }
 
-// acceptedUntil is when the assertion stops being accepted: at exp, or
+// acceptedUntil is the last instant the assertion is accepted: at exp, or
 // MaxAge after its iat when that is sooner, the clock skew allowed beyond.
 // One issued longer than MaxAge ago, or without an iat and expiring further
 // ahead than MaxAge, is refused.
