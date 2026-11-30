@@ -448,11 +448,18 @@ func callbackFailure(ctx context.Context, tx pgx.Tx, m *callMark, err error) err
 	return err
 }
 
-// stillMarked reports whether the transaction is still the one marked mark
-// (sqlChargeStillOpen), and whether the check could tell: one that fails
-// otherwise than finding another leaves it unknown. It runs past the
-// caller's cancellation, bounded by outcomeCheckTimeout.
-func stillMarked(ctx context.Context, tx pgx.Tx, mark string) (marked, known bool) {
+// execer runs a statement: the call's transaction, or the connection it is
+// open on once the transaction refuses more (a COMMIT queued in a batch
+// that was never sent).
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// stillMarked reports whether the transaction open on tx is still the one
+// marked mark (sqlChargeStillOpen), and whether the check could tell: one
+// that fails otherwise than finding another leaves it unknown. It runs past
+// the caller's cancellation, bounded by outcomeCheckTimeout.
+func stillMarked(ctx context.Context, tx execer, mark string) (marked, known bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outcomeCheckTimeout)
 	defer cancel()
 	_, err := tx.Exec(ctx, sqlChargeStillOpen, mark)
@@ -498,7 +505,9 @@ func mayHaveCommitted(ctx context.Context, tx pgx.Tx, m *callMark) bool {
 // is not known to the store, and the call fails as meter.ErrOutcomeUnknown
 // too. One that left the transaction failed committed nothing when that
 // transaction is the call's own; when it is one the callback began after a
-// COMMIT of its own, the call committed (mayHaveCommitted).
+// COMMIT of its own, the call committed (mayHaveCommitted). A batch the
+// caller's cancellation kept from being sent checked nothing, so the mark
+// is read again past the cancellation (stillMarked).
 func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
 	switch status := tx.Conn().PgConn().TxStatus(); status {
 	case txStatusInTransaction:
@@ -530,10 +539,36 @@ func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
 		}
 	}
 	err = errors.Join(err, br.Close())
+	if sentNothing(err) {
+		// The checks never reached the database — the caller gave up before
+		// the batch left — so whose transaction this is was not read: read
+		// it past the cancellation, as callbackFailure does.
+		if marked, known := stillMarkedOnConn(ctx, tx, m.id); !known || !marked {
+			return errs.Errorf("%w: %w: whether the callback ended it is not known: %w", meter.ErrOutcomeUnknown, ErrChargeTransaction, err)
+		}
+	}
 	if committing {
 		return commitOutcome(tx, err)
 	}
 	return err
+}
+
+// stillMarkedOnConn is stillMarked on the connection tx is open on: a
+// transaction whose batch queued COMMIT takes no more statements, though
+// that batch never left. No connection leaves it unknown.
+func stillMarkedOnConn(ctx context.Context, tx pgx.Tx, mark string) (marked, known bool) {
+	conn := tx.Conn()
+	if conn == nil {
+		return false, false
+	}
+	return stillMarked(ctx, conn, mark)
+}
+
+// sentNothing reports whether err is a batch the database never received:
+// refused before it was sent, as pgx refuses one on a context already done.
+func sentNothing(err error) bool {
+	var pgErr *pgconn.PgError
+	return err != nil && !errors.As(err, &pgErr) && pgconn.SafeToRetry(err)
 }
 
 // closedRow is a QueryRow on a transaction the callback no longer holds.

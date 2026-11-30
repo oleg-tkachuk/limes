@@ -122,3 +122,59 @@ func TestSettleKeepsACallbacksOwnUniqueViolation(t *testing.T) {
 		t.Errorf("a Settle whose onCharged violated its own key: %v, want that violation, no ErrReserveConflict", err)
 	}
 }
+
+// sqlCreateLookalikeRefundKey is a table of the consumer's whose key has
+// the name of limes.refunds' primary key, as any table named refunds has.
+const sqlCreateLookalikeRefundKey = `CREATE TEMP TABLE consumer_refunds (n int CONSTRAINT refunds_pkey PRIMARY KEY)`
+
+// sqlViolateLookalikeRefundKey violates that key.
+const sqlViolateLookalikeRefundKey = `INSERT INTO consumer_refunds VALUES (1), (1)`
+
+// A unique violation of the consumer's own key named like limes.refunds'
+// that an onRefunded hits is the consumer's error, not ErrRefundConflict,
+// keyed or not; and after a COMMIT of the callback's own it stays the
+// outcome unknown it is, the refund having committed.
+func TestRefundKeepsACallbacksOwnUniqueViolation(t *testing.T) {
+	for name, tc := range map[string]struct {
+		keyed, commitFirst bool
+	}{
+		"unkeyed":                 {},
+		"keyed":                   {keyed: true},
+		"after its own COMMIT":    {commitFirst: true},
+		"keyed, after its COMMIT": {keyed: true, commitFirst: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTenantFixture(t)
+			ctx := WithTenant(t.Context(), f.mine)
+			c, err := f.usage.Charge(ctx, meter.ChargeRequest{Subject: meterSubject(f.child.ID, f.mine), Amount: 1}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			onRefunded := func(ctx context.Context, _ meter.Refunded) error {
+				tx, _ := TxFrom(ctx)
+				if tc.commitFirst {
+					if _, err := tx.Exec(ctx, `COMMIT; BEGIN`); err != nil {
+						return err
+					}
+				}
+				if _, err := tx.Exec(ctx, sqlCreateLookalikeRefundKey); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, sqlViolateLookalikeRefundKey)
+				return err
+			}
+			req := meter.RefundRequest{ChargeID: c.ChargeID, Remaining: true}
+			if tc.keyed {
+				req.RefundID = uuid.New()
+			}
+			_, err = f.usage.Refund(ctx, req, onRefunded)
+			var pgErr *pgconn.PgError
+			if errors.Is(err, meter.ErrRefundConflict) || !errors.As(err, &pgErr) || pgErr.Code != uniqueViolation {
+				t.Errorf("a refund whose onRefunded violated its own key: %v, want that violation, no ErrRefundConflict", err)
+			}
+			if tc.commitFirst != errors.Is(err, meter.ErrOutcomeUnknown) {
+				t.Errorf("a refund whose onRefunded committed first %v: err = %v, want outcome unknown %v", tc.commitFirst, err, tc.commitFirst)
+			}
+		})
+	}
+}

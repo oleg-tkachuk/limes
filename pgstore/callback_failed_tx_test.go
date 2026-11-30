@@ -109,25 +109,51 @@ func TestACallbackLeavingAFailedTransactionAfterItsCommitIsOutcomeUnknown(t *tes
 }
 
 // A callback that commits the call's transaction and begins another, then
-// fails after its caller gave up, has the call fail as outcome unknown: the
-// check of whose transaction it is runs past the caller's cancellation.
+// returns after its caller gave up, has the call fail as outcome unknown
+// whether it returns an error or nil: the check of whose transaction it is
+// runs past the caller's cancellation on either route.
 func TestACallbackCommittingThenCancelledIsOutcomeUnknown(t *testing.T) {
+	for _, returned := range []string{returnsItsError, returnsNil} {
+		for _, c := range callbackCalls {
+			t.Run(returned+"/"+c.name, func(t *testing.T) {
+				f := newTenantFixture(t)
+				ctx, cancel := context.WithCancel(WithTenant(t.Context(), f.mine))
+				defer cancel()
+				runs := 0
+				err := c.run(t, f, ctx, func(ctx context.Context) error {
+					runs++
+					tx, _ := TxFrom(ctx)
+					if _, err := tx.Exec(ctx, `COMMIT; BEGIN`); err != nil {
+						return err
+					}
+					cancel()
+					if returned == returnsNil {
+						return nil
+					}
+					return errConsumer
+				})
+				checkOutcomeUnknown(t, c.name, err, runs)
+			})
+		}
+	}
+}
+
+// A callback that ends nothing and returns nil after its caller gave up
+// leaves the call's own transaction open, which commits nothing: the call
+// fails with the cancellation alone, not as outcome unknown.
+func TestACallbackCancelledInTheCallsOwnTransactionCountsNothing(t *testing.T) {
 	for _, c := range callbackCalls {
 		t.Run(c.name, func(t *testing.T) {
 			f := newTenantFixture(t)
 			ctx, cancel := context.WithCancel(WithTenant(t.Context(), f.mine))
 			defer cancel()
-			runs := 0
-			err := c.run(t, f, ctx, func(ctx context.Context) error {
-				runs++
-				tx, _ := TxFrom(ctx)
-				if _, err := tx.Exec(ctx, `COMMIT; BEGIN`); err != nil {
-					return err
-				}
+			err := c.run(t, f, ctx, func(context.Context) error {
 				cancel()
-				return errConsumer
+				return nil
 			})
-			checkOutcomeUnknown(t, c.name, err, runs)
+			if !errors.Is(err, context.Canceled) || errors.Is(err, meter.ErrOutcomeUnknown) {
+				t.Errorf("%s cancelled in its own transaction: err = %v, want the cancellation alone", c.name, err)
+			}
 		})
 	}
 }
