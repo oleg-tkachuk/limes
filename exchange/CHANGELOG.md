@@ -2,6 +2,13 @@
 
 Every release of the exchange module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.28.3](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.2...exchange%2Fv0.28.3) (2026-11-30)
+
+### Bug Fixes
+
+* **exchange:** refuse "none" in any case among the metadata's signing algorithms ([08d221a](https://github.com/oleg-tkachuk/limes/commit/08d221afbd41c457e4d65d70994f4ad19cc4fe6c))
+* **jwtverify:** refuse a sid of white space alone ([e151e0f](https://github.com/oleg-tkachuk/limes/commit/e151e0fff12596157177f6000c0f24efb9577174))
+
 ## [0.28.2](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.1...exchange%2Fv0.28.2) (2026-11-30)
 
 ### Bug Fixes
