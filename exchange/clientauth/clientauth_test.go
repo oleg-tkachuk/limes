@@ -238,7 +238,7 @@ func TestAuthenticateRefusesAReplay(t *testing.T) {
 		t.Errorf("entry = %+v, want jti %q held for %q under a thumbprint, both in %q", e, testJTI, testClientID, replayNamespace)
 	}
 	// exp comes before iat + MaxAge here.
-	if want := testNow.Add(testLifetime + limes.DefaultLeeway); !e.ExpiresAt.Equal(want) {
+	if want := testNow.Add(testLifetime + limes.DefaultLeeway + dpop.ReplayClockSkew); !e.ExpiresAt.Equal(want) {
 		t.Errorf("entry expires at %s, want %s", e.ExpiresAt, want)
 	}
 }
@@ -251,8 +251,49 @@ func TestAuthenticateHoldsAJTIForMaxAgeAtMost(t *testing.T) {
 	if _, err := f.auth.Authenticate(request(t, form(f.assertion(t, c)))); err != nil {
 		t.Fatal(err)
 	}
-	if want := testNow.Add(DefaultMaxAge + limes.DefaultLeeway); !f.cache.entries[0].ExpiresAt.Equal(want) {
+	if want := testNow.Add(DefaultMaxAge + limes.DefaultLeeway + dpop.ReplayClockSkew); !f.cache.entries[0].ExpiresAt.Equal(want) {
 		t.Errorf("entry expires at %s, want %s", f.cache.entries[0].ExpiresAt, want)
+	}
+}
+
+// replayAtTheEdge accepts claims() once at testNow, then replays it with the
+// authenticator's clock at verifierAt and the replay cache's at cacheAt,
+// returning the replay's error.
+func replayAtTheEdge(t *testing.T, verifierAt, cacheAt time.Duration) error {
+	t.Helper()
+	verifierNow, cacheNow := testNow, testNow
+	cache, err := dpop.NewMemoryReplayCache(dpop.MemoryReplayCacheConfig{Now: func() time.Time { return cacheNow }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t, func(c *Config) {
+		c.Replay = cache
+		c.Now = func() time.Time { return verifierNow }
+	})
+	assertion := f.assertion(t, claims())
+	if _, err := f.auth.Authenticate(request(t, form(assertion))); err != nil {
+		t.Fatal(err)
+	}
+	verifierNow, cacheNow = testNow.Add(verifierAt), testNow.Add(cacheAt)
+	_, err = f.auth.Authenticate(request(t, form(assertion)))
+	return err
+}
+
+// A replay is refused up to the last instant the assertion is accepted, on
+// one clock and on replicas whose clocks the shared cache's leads by less
+// than dpop.ReplayClockSkew: the jti is held that much longer.
+func TestAuthenticateRefusesAReplayAtTheEdgeOfItsWindow(t *testing.T) {
+	// claims() expires before iat + MaxAge, so it is last accepted just
+	// before exp and the skew.
+	last := testLifetime + limes.DefaultLeeway - time.Nanosecond
+	for name, at := range map[string]struct{ verifier, cache time.Duration }{
+		"at the last accepted instant":            {last, last + time.Nanosecond},
+		"the cache's clock a second ahead":        {last - time.Second/2, last + time.Second/2},
+		"the cache's clock just under the margin": {last, last + dpop.ReplayClockSkew},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantRefused(t, replayAtTheEdge(t, at.verifier, at.cache))
+		})
 	}
 }
 
