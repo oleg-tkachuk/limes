@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/oleg-tkachuk/limes"
@@ -124,10 +125,12 @@ func TestAuthorizationServerMetadataSigningAlgs(t *testing.T) {
 	if got := anyStrings(doc["token_endpoint_auth_signing_alg_values_supported"]); !slices.Equal(got, algs) {
 		t.Errorf("token_endpoint_auth_signing_alg_values_supported = %v, want %v", got, algs)
 	}
-	withNone := md
-	withNone.TokenEndpointAuthSigningAlgValuesSupported = []string{"EdDSA", algNone}
-	if _, err := NewAuthorizationServerMetadataHandler(withNone); !errors.Is(err, limes.ErrInvalidConfig) {
-		t.Errorf("none among the algorithms: err = %v, want ErrInvalidConfig", err)
+	for _, none := range []string{algNone, strings.ToUpper(algNone), "None"} {
+		withNone := md
+		withNone.TokenEndpointAuthSigningAlgValuesSupported = []string{"EdDSA", none}
+		if _, err := NewAuthorizationServerMetadataHandler(withNone); !errors.Is(err, limes.ErrInvalidConfig) {
+			t.Errorf("%q among the algorithms: err = %v, want ErrInvalidConfig", none, err)
+		}
 	}
 	without := md
 	without.TokenEndpointAuthSigningAlgValuesSupported = nil
