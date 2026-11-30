@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -72,6 +73,10 @@ const replayNamespace = "client-assertion:"
 // short enough that the replay cache holds its jti briefly.
 const DefaultMaxAge = 5 * time.Minute
 
+// maxDuration is the longest time.Duration: MaxAge and ClockSkew, added
+// for an assertion without an iat, must sum within it.
+const maxDuration = time.Duration(math.MaxInt64)
+
 // acceptedTypes are the typ values an assertion may carry, compared without
 // regard to case: none, the generic one, or the explicit type. A JWT typed
 // as anything else — an access token, a DPoP proof — is not presented as a
@@ -108,11 +113,16 @@ type Config struct {
 	// dpop.DefaultReplayEntriesPerHolder over DefaultMaxAge is some three a
 	// second. A client past it is answered 429
 	// temporarily_unavailable (Authenticate wraps dpop.ErrReplayQuota).
+	// A dpop.MemoryReplayCache shared with a dpop.Verifier must also have
+	// MaxEntries for every client's assertions, each held some five times
+	// as long as a proof by default: full, it refuses proofs and
+	// assertions alike. A cache of its own keeps the two apart.
 	// Required: without it a captured assertion is good until it expires.
 	Replay dpop.ReplayCache
-	// Algorithms are the JWS algorithms accepted. Empty: every asymmetric
-	// one exchange/jwtverify accepts (jwtverify.DefaultAlgorithms), which
-	// are the only ones a config may name.
+	// Algorithms are the JWS algorithms accepted, each named once. Empty:
+	// every asymmetric one exchange/jwtverify accepts
+	// (jwtverify.DefaultAlgorithms), which are the only ones a config may
+	// name.
 	Algorithms []string
 	// MaxAge bounds how long after its iat an assertion is accepted, and,
 	// for one without an iat, how far ahead its exp may be. Zero:
@@ -133,8 +143,9 @@ type Authenticator struct {
 
 // New builds an Authenticator, refusing with limes.ErrInvalidConfig a
 // config with an issuer that is no issuer identifier, no client lookup, no
-// replay cache, an algorithm that is not asymmetric, or a negative MaxAge
-// or ClockSkew.
+// replay cache, an algorithm that is not asymmetric or is named twice, a
+// negative MaxAge or ClockSkew, or the two summing past the longest
+// time.Duration.
 func New(cfg Config) (*Authenticator, error) {
 	if _, err := exchange.AuthorizationServerMetadataURL(cfg.Issuer); err != nil {
 		return nil, fmt.Errorf("clientauth: Config.Issuer: %w", err)
@@ -149,9 +160,13 @@ func New(cfg Config) (*Authenticator, error) {
 	if len(cfg.Algorithms) == 0 {
 		cfg.Algorithms = supported
 	}
-	for _, alg := range cfg.Algorithms {
+	for i, alg := range cfg.Algorithms {
 		if !slices.Contains(supported, alg) {
 			return nil, fmt.Errorf("%w: clientauth: Config.Algorithms names %q, which is not one of %q", limes.ErrInvalidConfig, alg, supported)
+		}
+		// SigningAlgorithms advertises them as they are: each once.
+		if slices.Contains(cfg.Algorithms[:i], alg) {
+			return nil, fmt.Errorf("%w: clientauth: Config.Algorithms names %q twice", limes.ErrInvalidConfig, alg)
 		}
 	}
 	switch {
@@ -165,6 +180,9 @@ func New(cfg Config) (*Authenticator, error) {
 		return nil, fmt.Errorf("%w: clientauth: Config.ClockSkew %s is negative", limes.ErrInvalidConfig, cfg.ClockSkew)
 	case cfg.ClockSkew == 0:
 		cfg.ClockSkew = limes.DefaultLeeway
+	}
+	if cfg.MaxAge > maxDuration-cfg.ClockSkew {
+		return nil, fmt.Errorf("%w: clientauth: Config.MaxAge %s and ClockSkew %s sum past the longest duration", limes.ErrInvalidConfig, cfg.MaxAge, cfg.ClockSkew)
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -326,6 +344,9 @@ func (a *Authenticator) verify(ctx context.Context, assertion string, alg jwa.Si
 		jwt.WithClock(jwt.ClockFunc(a.cfg.Now)), jwt.WithAcceptableSkew(a.cfg.ClockSkew),
 		// A string claim given as null is refused, not read as "".
 		jwt.WithStrictStringClaims(true),
+		// Times compared to the instant, whatever jwt.Settings another
+		// package gives the process.
+		jwt.WithTruncation(0),
 	}
 	for _, claim := range []string{claimIssuer, claimSubject, claimAudience, claimExpiry, claimJWTID} {
 		opts = append(opts, jwt.WithRequiredClaim(claim))

@@ -486,6 +486,13 @@ To raise it, raise `EntriesPerHolder` (and, for `dpop.MemoryReplayCache`,
 also bounds what one holder costs the cache, so size it for the busiest
 holder you expect, not without bound.
 
+`exchange/clientauth` may share the token endpoint's replay cache: each
+client's assertions take a share of their own, held up to
+`clientauth.DefaultMaxAge` (5 min) plus the skews, some five times as long
+as a proof. A shared `dpop.MemoryReplayCache` then needs `MaxEntries` for
+both, since full it refuses proofs and assertions alike; give clientauth a
+cache of its own to keep one from crowding out the other.
+
 ## Narrow offline (Biscuit)
 
 `Delegate` narrows a capability, but needs the issuer. The Biscuit form of

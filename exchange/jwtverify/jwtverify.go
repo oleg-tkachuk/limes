@@ -208,6 +208,9 @@ func (v *Verifier) VerifySubject(ctx context.Context, token string) (exchange.Su
 		jwt.WithClock(jwt.ClockFunc(v.cfg.Now)), jwt.WithAcceptableSkew(v.cfg.ClockSkew),
 		// A string claim given as null is refused, not read as "".
 		jwt.WithStrictStringClaims(true),
+		// Times compared to the instant, whatever jwt.Settings another
+		// package gives the process.
+		jwt.WithTruncation(0),
 	}
 	for _, claim := range []string{claimIssuer, claimExpiry, claimAudience, claimSubject, v.cfg.ClientIDClaim, claimIssuedAt, claimJWTID} {
 		opts = append(opts, jwt.WithRequiredClaim(claim))

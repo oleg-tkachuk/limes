@@ -1136,7 +1136,7 @@ Authenticator authenticates clients by private\_key\_jwt.
 func New(cfg Config) (*Authenticator, error)
 ```
 
-New builds an Authenticator, refusing with limes.ErrInvalidConfig a config with an issuer that is no issuer identifier, no client lookup, no replay cache, an algorithm that is not asymmetric, or a negative MaxAge or ClockSkew.
+New builds an Authenticator, refusing with limes.ErrInvalidConfig a config with an issuer that is no issuer identifier, no client lookup, no replay cache, an algorithm that is not asymmetric or is named twice, a negative MaxAge or ClockSkew, or the two summing past the longest time.Duration.
 
 <sub>[exchange/clientauth/clientauth.go](../../exchange/clientauth/clientauth.go)</sub>
 <a id="clientauth.Authenticator.Authenticate"></a>
@@ -1184,11 +1184,16 @@ type Config struct {
 	// dpop.DefaultReplayEntriesPerHolder over DefaultMaxAge is some three a
 	// second. A client past it is answered 429
 	// temporarily_unavailable (Authenticate wraps dpop.ErrReplayQuota).
+	// A dpop.MemoryReplayCache shared with a dpop.Verifier must also have
+	// MaxEntries for every client's assertions, each held some five times
+	// as long as a proof by default: full, it refuses proofs and
+	// assertions alike. A cache of its own keeps the two apart.
 	// Required: without it a captured assertion is good until it expires.
 	Replay dpop.ReplayCache
-	// Algorithms are the JWS algorithms accepted. Empty: every asymmetric
-	// one exchange/jwtverify accepts (jwtverify.DefaultAlgorithms), which
-	// are the only ones a config may name.
+	// Algorithms are the JWS algorithms accepted, each named once. Empty:
+	// every asymmetric one exchange/jwtverify accepts
+	// (jwtverify.DefaultAlgorithms), which are the only ones a config may
+	// name.
 	Algorithms []string
 	// MaxAge bounds how long after its iat an assertion is accepted, and,
 	// for one without an iat, how far ahead its exp may be. Zero:
