@@ -148,3 +148,29 @@ func TestTxFromRefusesACallbackReturningUnderALocalRole(t *testing.T) {
 		})
 	}
 }
+
+// A callback that sets the session's role and hides it behind SET LOCAL
+// ROLE NONE passes the in-transaction check, and its COMMIT, sent in the
+// call's last batch, keeps the session's role: the connection is closed
+// rather than given back, so no later call on the pool runs as that role.
+func TestTxFromKeepsNoSessionRoleMaskedByALocalOne(t *testing.T) {
+	masked := func(ctx context.Context) error {
+		tx, _ := TxFrom(ctx)
+		for _, q := range []string{sqlSetRole, sqlSetLocalRoleBack} {
+			if _, err := tx.Exec(ctx, q); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, c := range callbackCalls {
+		t.Run(c.name, func(t *testing.T) {
+			f := newTenantFixture(t)
+			ctx := WithTenant(t.Context(), f.mine)
+			if err := c.run(t, f, ctx, masked); err != nil && !errors.Is(err, ErrChargeTransaction) {
+				t.Errorf("%s whose callback masked a session role: err = %v", c.name, err)
+			}
+			checkPoolSetsNoRole(t, c.name+" whose callback masked a session role")
+		})
+	}
+}

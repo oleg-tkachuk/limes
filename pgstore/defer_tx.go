@@ -49,6 +49,9 @@ type deferTx struct {
 	// discarded is lent closed rather than given back as it was: a
 	// callback left the session under another role than it found.
 	discarded bool
+	// roleAfterCommit is the session's role read after the COMMIT queued
+	// in the last batch, when a callback ran (queueCommit); nil until read.
+	roleAfterCommit *string
 }
 
 // sqlSessionRole reads the session's role setting.
@@ -173,6 +176,19 @@ func (t *deferTx) queueCommit(b *pgx.Batch) bool {
 		t.committed = true
 		return nil
 	})
+	if t.callbackRole != nil {
+		// Read after COMMIT, in the same batch: a role the callback set for
+		// the session and hid in the transaction behind SET LOCAL ROLE
+		// shows only once the transaction is over.
+		b.Queue(sqlSessionRole).QueryRow(func(row pgx.Row) error {
+			var role string
+			if err := row.Scan(&role); err != nil {
+				return err
+			}
+			t.roleAfterCommit = &role
+			return nil
+		})
+	}
 	t.commitQueued = true
 	return true
 }
@@ -304,7 +320,8 @@ func (t *deferTx) Conn() *pgx.Conn {
 
 // Commit commits: what is held back scopes nothing the transaction did, so
 // it is not sent. A lent connection whose callback left the session under
-// another role is closed rather than given back, as on rollback. On a lent connection, a transaction never begun commits
+// another role is closed rather than given back, as on rollback, whether
+// COMMIT went with the last batch or is sent here. On a lent connection, a transaction never begun commits
 // nothing and sends nothing, and one whose COMMIT went with its last batch
 // sends nothing more and reports whether it committed.
 func (t *deferTx) Commit(ctx context.Context) error {
@@ -317,7 +334,13 @@ func (t *deferTx) Commit(ctx context.Context) error {
 	}
 	switch {
 	case t.commitQueued && t.committed:
-		t.finish()
+		// sqlRoleKept ran before COMMIT, in the transaction, where a
+		// SET LOCAL ROLE can hide a session role the COMMIT then keeps.
+		defer t.finish()
+		if !t.keptRoleAfterCommit() {
+			t.discarded = true
+			return t.lent.Close(ctx)
+		}
 		return nil
 	case t.commitQueued:
 		return errors.Join(errNotCommitted, t.rollback(ctx))
@@ -384,6 +407,16 @@ func (t *deferTx) keepsCallbackRole(ctx context.Context) bool {
 		return false
 	}
 	return role == *t.callbackRole
+}
+
+// keptRoleAfterCommit is keepsCallbackRole for a COMMIT sent in the last
+// batch, from the role read after it there: true when no callback ran, and
+// false when the role went unread.
+func (t *deferTx) keptRoleAfterCommit() bool {
+	if t.callbackRole == nil {
+		return true
+	}
+	return t.roleAfterCommit != nil && *t.roleAfterCommit == *t.callbackRole
 }
 
 // finish ends the transaction for the call and gives the lent connection
