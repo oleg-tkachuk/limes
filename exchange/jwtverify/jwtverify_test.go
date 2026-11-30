@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/lestrrat-go/jwx/v4/jwa"
 	"github.com/lestrrat-go/jwx/v4/jwk"
+	"github.com/lestrrat-go/jwx/v4/jws"
 	"github.com/lestrrat-go/jwx/v4/jwt"
 )
 
@@ -66,31 +68,61 @@ func TestVerifierGivesRegisteredClaimsAsGoValues(t *testing.T) {
 }
 
 // Whatever RFC 9068 requires of an access token, and the verifier's own
-// issuer, keys, types and algorithms, a token lacking is refused.
+// issuer, keys, types and algorithms, a token lacking is refused — each by
+// the check for what it lacks, not by another that happens to refuse it.
 func TestVerifierRefusals(t *testing.T) {
 	p, other := newIDP(t), newIDP(t)
 	v := newVerifier(t, Config{Issuer: idpIssuer, Keys: staticKeys(t, p.keys), Now: clock})
 	claims := accessClaims()
-	cases := map[string]string{
-		"typ JWT":                p.sign(t, typJWT, claims),
-		"no typ":                 p.sign(t, "", claims),
-		"another issuer":         p.sign(t, TypeAccessToken, with(claims, map[string]any{claimIssuer: "https://other.example.com"})),
-		"expired":                p.sign(t, TypeAccessToken, with(claims, map[string]any{claimExpiry: testNow.Add(-subjectTTL).Unix()})),
-		"another key":            other.sign(t, TypeAccessToken, claims),
-		"a binding not DPoP":     p.sign(t, TypeAccessToken, with(claims, map[string]any{claimCnf: map[string]any{"x5t#S256": "abc"}})),
-		"a binding besides DPoP": p.sign(t, TypeAccessToken, with(claims, map[string]any{claimCnf: map[string]any{cnfJKT: "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I", "x5t#S256": "abc"}})),
-		"an empty jkt":           p.sign(t, TypeAccessToken, with(claims, map[string]any{claimCnf: map[string]any{cnfJKT: ""}})),
-		"a scope not text":       p.sign(t, TypeAccessToken, with(claims, map[string]any{claimScope: 1})),
-		"not a JWS":              "a.b.c",
+	type refusal struct {
+		token string
+		// gate reports whether err is the refusal of the check this case
+		// is for.
+		gate func(err error) bool
 	}
-	for _, claim := range []string{claimIssuer, claimExpiry, claimAudience, claimSubject, ClaimClientID, claimIssuedAt, claimJWTID} {
-		cases["no "+claim] = p.sign(t, TypeAccessToken, with(claims, map[string]any{claim: nil}))
+	cases := map[string]refusal{
+		"typ JWT":                {p.sign(t, typJWT, claims), says("typ ")},
+		"no typ":                 {p.sign(t, "", claims), says("typ ")},
+		"another issuer":         {p.sign(t, TypeAccessToken, with(claims, map[string]any{claimIssuer: "https://other.example.com"})), is(jwt.InvalidIssuerError{})},
+		"expired":                {p.sign(t, TypeAccessToken, with(claims, map[string]any{claimExpiry: testNow.Add(-subjectTTL).Unix()})), is(jwt.TokenExpiredError{})},
+		"another key":            {other.sign(t, TypeAccessToken, claims), is(jws.VerifyError())},
+		"a binding not DPoP":     {p.sign(t, TypeAccessToken, with(claims, map[string]any{claimCnf: map[string]any{"x5t#S256": "abc"}})), says(claimCnf + " ")},
+		"a binding besides DPoP": {p.sign(t, TypeAccessToken, with(claims, map[string]any{claimCnf: map[string]any{cnfJKT: "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I", "x5t#S256": "abc"}})), says(claimCnf + " ")},
+		"an empty jkt":           {p.sign(t, TypeAccessToken, with(claims, map[string]any{claimCnf: map[string]any{cnfJKT: ""}})), says(claimCnf + " ")},
+		"a scope not text":       {p.sign(t, TypeAccessToken, with(claims, map[string]any{claimScope: 1})), says(claimScope + " ")},
+		"not a JWS":              {"a.b.c", says("compact JWS")},
+		// The issuer check runs before the required claims, and refuses
+		// a token without one as not the issuer's.
+		"no " + claimIssuer: {p.sign(t, TypeAccessToken, with(claims, map[string]any{claimIssuer: nil})), is(jwt.InvalidIssuerError{})},
 	}
-	for name, token := range cases {
-		if _, err := v.VerifySubject(t.Context(), token); !errors.Is(err, exchange.ErrInvalidGrant) {
-			t.Errorf("%s: %v, want exchange.ErrInvalidGrant", name, err)
+	for _, claim := range []string{claimExpiry, claimAudience, claimSubject, ClaimClientID, claimIssuedAt, claimJWTID} {
+		cases["no "+claim] = refusal{p.sign(t, TypeAccessToken, with(claims, map[string]any{claim: nil})), missing(claim)}
+	}
+	for name, c := range cases {
+		_, err := v.VerifySubject(t.Context(), c.token)
+		if !errors.Is(err, exchange.ErrInvalidGrant) || !c.gate(err) {
+			t.Errorf("%s: %v, want exchange.ErrInvalidGrant from its own check", name, err)
 		}
 	}
+}
+
+// is is a gate matching target's kind of error.
+func is(target error) func(error) bool {
+	return func(err error) bool { return errors.Is(err, target) }
+}
+
+// missing is a gate matching jwx's refusal of a token without claim.
+func missing(claim string) func(error) bool {
+	return func(err error) bool {
+		m, ok := errors.AsType[jwt.MissingRequiredClaimError](err)
+		return ok && m.Claim == claim
+	}
+}
+
+// says is a gate matching a refusal of the verifier's own whose message
+// names fragment.
+func says(fragment string) func(error) bool {
+	return func(err error) bool { return err != nil && strings.Contains(err.Error(), fragment) }
 }
 
 // The algorithms a verifier accepts are its config's, and only asymmetric
