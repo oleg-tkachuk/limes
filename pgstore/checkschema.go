@@ -77,20 +77,28 @@ var ErrRuntimeRole = fmt.Errorf("%w: pgstore: the store is served by a role row-
 // SESSION AUTHORIZATION, to another can RESET either back. The login role is
 // the backend's in pg_stat_activity, which SET SESSION AUTHORIZATION leaves
 // alone.
+//
+// It runs on the session's search path, outside any transaction the store
+// pins, so it names the catalog's relations, functions, operators and types
+// in full: a look-alike pg_has_role on that path would pass a superuser.
 const sqlRuntimeRole = `
 WITH serving (role) AS (
-    VALUES (current_user), (session_user)
+    VALUES (current_user::pg_catalog.name), (session_user::pg_catalog.name)
   UNION
-    SELECT usename FROM pg_stat_activity WHERE pid = pg_backend_pid() AND usename IS NOT NULL
+    SELECT usename FROM pg_catalog.pg_stat_activity
+    WHERE pid OPERATOR(pg_catalog.=) pg_catalog.pg_backend_pid() AND usename IS NOT NULL
 )
 SELECT
-    EXISTS (SELECT 1 FROM serving s, pg_roles r WHERE r.rolsuper AND pg_has_role(s.role, r.oid, 'MEMBER')),
-    EXISTS (SELECT 1 FROM serving s, pg_roles r WHERE r.rolbypassrls AND pg_has_role(s.role, r.oid, 'MEMBER')),
-    EXISTS (SELECT 1 FROM serving s, pg_namespace n WHERE n.nspname = $1 AND pg_has_role(s.role, n.nspowner, 'MEMBER'))
-    OR EXISTS (SELECT 1 FROM serving s, pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-               WHERE n.nspname = $1 AND pg_has_role(s.role, c.relowner, 'MEMBER'))
-    OR EXISTS (SELECT 1 FROM serving s, pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-               WHERE n.nspname = $1 AND pg_has_role(s.role, p.proowner, 'MEMBER'))`
+    EXISTS (SELECT 1 FROM serving s, pg_catalog.pg_roles r
+            WHERE r.rolsuper AND pg_catalog.pg_has_role(s.role, r.oid, 'MEMBER')),
+    EXISTS (SELECT 1 FROM serving s, pg_catalog.pg_roles r
+            WHERE r.rolbypassrls AND pg_catalog.pg_has_role(s.role, r.oid, 'MEMBER')),
+    EXISTS (SELECT 1 FROM serving s, pg_catalog.pg_namespace n
+            WHERE n.nspname OPERATOR(pg_catalog.=) $1::pg_catalog.name AND pg_catalog.pg_has_role(s.role, n.nspowner, 'MEMBER'))
+    OR EXISTS (SELECT 1 FROM serving s, pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+               WHERE n.nspname OPERATOR(pg_catalog.=) $1::pg_catalog.name AND pg_catalog.pg_has_role(s.role, c.relowner, 'MEMBER'))
+    OR EXISTS (SELECT 1 FROM serving s, pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) p.pronamespace
+               WHERE n.nspname OPERATOR(pg_catalog.=) $1::pg_catalog.name AND pg_catalog.pg_has_role(s.role, p.proowner, 'MEMBER'))`
 
 // CheckSchema is a readiness check for the stores over db. It returns
 // ErrSchemaMismatch when the schema is not at the version this package

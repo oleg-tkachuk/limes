@@ -7,15 +7,27 @@ import (
 )
 
 // The database's clock as a test moves it: a schema whose now() is
-// PostgreSQL's shifted by the one row of its shift table, which a session of
-// clocked finds before pg_catalog's on its search path. A test cannot move
-// the database's own clock, and a store built with Config.Now nil measures
-// holds' and leases' expiry by it.
+// PostgreSQL's shifted by the one row of its shift table for a session of
+// clocked (dbClockSetting), and PostgreSQL's for any other. The store pins
+// its statements' search path, and in the package's tests pins it with this
+// schema before pg_catalog (dbClockPinnedPath), so every store's now() is
+// this one; a session of clocked also finds it first on its own path, for
+// a read outside the store (dbClock.Now). A test cannot move the database's
+// own clock, and a store built with Config.Now nil measures holds' and
+// leases' expiry by it.
 const (
 	dbClockSchema = "limes_test_clock"
 	// dbClockPath is the search path of a session whose now() is
 	// dbClockSchema's.
 	dbClockPath = dbClockSchema + `, pg_catalog, "$user", public`
+	// dbClockPinnedPath is the path the store pins its statements to in
+	// the package's tests (pinnedSearchPath): the clock's now() before
+	// pg_catalog's.
+	dbClockPinnedPath = dbClockSchema + `, pg_catalog, pg_temp`
+	// dbClockSetting is the run-time parameter, set to dbClockOn, of a
+	// session whose now() the shift moves: clocked's.
+	dbClockSetting = "limes_test.clocked"
+	dbClockOn      = "on"
 	// searchPathParam is the run-time parameter a session's search path is.
 	searchPathParam = "search_path"
 )
@@ -31,7 +43,9 @@ CREATE TABLE ` + dbClockSchema + `.shift (
     amount interval NOT NULL);
 INSERT INTO ` + dbClockSchema + `.shift (amount) VALUES (interval '0');
 CREATE FUNCTION ` + dbClockSchema + `.now() RETURNS timestamptz
-LANGUAGE sql STABLE AS $$ SELECT pg_catalog.now() + (SELECT amount FROM ` + dbClockSchema + `.shift) $$;
+LANGUAGE sql STABLE AS $$ SELECT pg_catalog.now() + CASE
+    WHEN pg_catalog.current_setting('` + dbClockSetting + `', true) OPERATOR(pg_catalog.=) '` + dbClockOn + `'
+    THEN (SELECT amount FROM ` + dbClockSchema + `.shift) ELSE interval '0' END $$;
 GRANT USAGE ON SCHEMA ` + dbClockSchema + ` TO ` + appUser + `;
 GRANT SELECT ON ` + dbClockSchema + `.shift TO ` + appUser
 	// sqlShiftDBClock moves the clock by $1 microseconds, either way.

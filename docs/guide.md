@@ -1533,10 +1533,13 @@ and nothing per call: `Bump` never touches `tenant_budgets`, `charges` or
 `reservations`, no trigger fires on them, and autovacuum passes them over.
 A counter-only profile would fork the migrations and their version
 numbers, so there is none. The name is fixed: every function, policy and
-migration names `limes.` outright, and the functions pin their
-`search_path` (migration 007), so no table or function a role creates
-earlier in a path stands in for pgstore's. Keep your own tables in a schema
-of your own beside it.
+migration names `limes.` outright, the policy functions name the catalog's
+operators in full (migrations 007 and 045), and every transaction a store
+runs pins its `search_path` to `pg_catalog` once your `Scope` has run, so no
+table, function or operator a role creates anywhere on your role's path
+stands in for pgstore's. Your callbacks, `CheckTenant` and `CheckScope` run
+under your own path, given back for them and pinned again after. Keep your
+own tables in a schema of your own beside it.
 
 **Migrations.** `pgstore/migrate` creates and upgrades the schema; only a
 migration job imports it, so a serving binary links neither the

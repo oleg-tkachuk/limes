@@ -314,11 +314,11 @@ const (
 	// and reads the transaction's id: sent after the writes, it has one.
 	sqlMarkCharge = `SELECT pg_catalog.set_config('` + settingCharging + `', $1, true),
        pg_catalog.set_config('` + settingCallbackRole + `', pg_catalog.current_setting('role'), true),
-       pg_catalog.pg_current_xact_id()::text`
+       pg_catalog.pg_current_xact_id()::pg_catalog.text`
 
 	// sqlCallStatus reads whether the transaction $1, the call's, committed:
 	// run after the transaction a callback left failed is rolled back.
-	sqlCallStatus = `SELECT pg_catalog.pg_xact_status($1::xid8)`
+	sqlCallStatus = `SELECT pg_catalog.pg_xact_status($1::pg_catalog.xid8)`
 
 	// sqlRollback ends the failed transaction a callback left, so that
 	// sqlCallStatus can run on the connection.
@@ -329,7 +329,7 @@ const (
 	// committed, would outlast the call on the pooled connection. A SET of
 	// the session is undone with the transaction its failure aborts.
 	sqlRoleKept = `DO $$ BEGIN
-  IF pg_catalog.current_setting('role') IS DISTINCT FROM pg_catalog.current_setting('` + settingCallbackRole + `', true) THEN
+  IF NOT coalesce(pg_catalog.current_setting('role') OPERATOR(pg_catalog.=) pg_catalog.current_setting('` + settingCallbackRole + `', true), false) THEN
     RAISE EXCEPTION USING ERRCODE = '` + sqlStateRoleChanged + `', MESSAGE = 'the callback set the session''s role';
   END IF;
 END $$`
@@ -343,7 +343,7 @@ END $$`
 	// COMMIT queued after it commit the call, and one that does aborts it.
 	// The divisor reads a setting, never folded into a constant, so the
 	// statement fails only when it runs.
-	sqlChargeStillOpen = `SELECT 1 / (coalesce(pg_catalog.current_setting('` + settingCharging + `', true), '') = $1)::int`
+	sqlChargeStillOpen = `SELECT 1 OPERATOR(pg_catalog./) (coalesce(pg_catalog.current_setting('` + settingCharging + `', true), '') OPERATOR(pg_catalog.=) $1::pg_catalog.text)::pg_catalog.int4`
 
 	// sqlStateDivisionByZero is the SQLSTATE sqlChargeStillOpen fails with.
 	sqlStateDivisionByZero = "22012"
@@ -365,7 +365,7 @@ func (c *counters) writeThenCall(ctx context.Context, tx pgx.Tx, now time.Time, 
 		return c.writeBatch(ctx, tx, now, writeTenant, last, then)
 	}
 	m := &callMark{id: mark}
-	then = append(then, markCallback(tx, m))
+	then = append(then, markCallback(tx, m), restoreSearchPath())
 	if err := c.writeBatch(ctx, tx, now, writeTenant, false, then); err != nil {
 		return err
 	}
@@ -525,6 +525,11 @@ func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
 	b.Queue(sqlChargeStillOpen, m.id)
 	b.Queue(sqlRoleKept)
 	committing := last && queueCommit(tx, b)
+	if !committing {
+		// The store's statements may follow: pinned again, after the
+		// callback ran under the consumer's path.
+		b.Queue(sqlPinSearchPath, pinnedSearchPath)
+	}
 	br := tx.SendBatch(ctx, b)
 	_, err := br.Exec()
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == sqlStateDivisionByZero {

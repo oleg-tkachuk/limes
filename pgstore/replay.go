@@ -139,7 +139,7 @@ func (c *ReplayCache) Seen(ctx context.Context, e dpop.ReplayEntry) (bool, error
 	}
 	var recorded, live bool
 	err := pgx.BeginTxFunc(ctx, c.db, txOptions, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, sqlTakeTenantLock, replayLockClass, e.Holder); err != nil {
+		if _, err := execPinned(ctx, tx, sqlTakeTenantLock, replayLockClass, e.Holder); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, sqlRecordProof, e.JKT, e.JTI, e.Holder, e.ExpiresAt, now, c.share)
@@ -167,7 +167,7 @@ func (c *ReplayCache) Seen(ctx context.Context, e dpop.ReplayEntry) (bool, error
 func (c *ReplayCache) PurgeExpired(ctx context.Context) (int64, error) {
 	var purged int64
 	err := pgx.BeginTxFunc(ctx, c.db, txOptions, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, sqlPurgeProofs, c.now(), c.purgeBatch)
+		tag, err := execPinned(ctx, tx, sqlPurgeProofs, c.now(), c.purgeBatch)
 		purged = tag.RowsAffected()
 		return err
 	})
