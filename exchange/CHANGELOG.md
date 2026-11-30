@@ -2,6 +2,13 @@
 
 Every release of the exchange module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.28.0](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.27.0...exchange%2Fv0.28.0) (2026-11-30)
+
+### Features
+
+* **exchange:** ask a client past its replay share to retry later ([771fde9](https://github.com/oleg-tkachuk/limes/commit/771fde92d6ecf400f0f7270fc42641339840eb89))
+* **exchange:** authenticate clients by private_key_jwt ([fa24783](https://github.com/oleg-tkachuk/limes/commit/fa24783a56da4b3f2f48737e32b786e6ff9ff962))
+
 ## [0.27.0](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.26.1...exchange%2Fv0.27.0) (2026-11-15)
 
 ### ⚠ BREAKING CHANGES
