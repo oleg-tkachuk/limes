@@ -15,7 +15,6 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/meter"
@@ -156,12 +155,12 @@ const (
 	sqlInsertRefund = `
 INSERT INTO limes.refunds (id, charge_id, tenant_id, amount, remaining, refunded, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7)`
-
-	// constraintRefundKey is limes.refunds' primary key, which a refund
-	// recorded under the id of another tenant's refund, hidden from the
-	// call by row-level security, violates.
-	constraintRefundKey = "refunds_pkey"
 )
+
+// refundKey is limes.refunds' primary key, which a refund recorded under
+// the id of another tenant's refund, hidden from the call by row-level
+// security, violates.
+var refundKey = uniqueKey{table: "refunds", constraint: "refunds_pkey"}
 
 // priorRefund is the refund on record under a Refund's RefundID, when
 // found.
@@ -204,13 +203,15 @@ func (p priorRefund) answer(req meter.RefundRequest, receipt meter.RefundReceipt
 }
 
 // refundKeyConflict is err, the error of a write that recorded a keyed
-// refund, as ErrRefundConflict when the refund's id is another tenant's.
+// refund, as ErrRefundConflict when the refund's id is another tenant's:
+// a violation of limes.refunds' own key, never one of the same name on a
+// table of the consumer's that onRefunded writes, and never an outcome
+// already unknown, which says more than a conflict that changed nothing.
 func refundKeyConflict(err error, id uuid.UUID) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation && pgErr.ConstraintName == constraintRefundKey {
-		return fmt.Errorf("%w: %s", meter.ErrRefundConflict, id)
+	if errors.Is(err, meter.ErrOutcomeUnknown) || !keyViolated(err, refundKey) {
+		return err
 	}
-	return err
+	return fmt.Errorf("%w: %s", meter.ErrRefundConflict, id)
 }
 
 // refundAmount is what req gives back of the charge e: all that is left of
