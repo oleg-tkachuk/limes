@@ -2,6 +2,16 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.1](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.0...pgstore%2Fv0.85.1) (2026-11-30)
+
+### Bug Fixes
+
+* **pgstore:** check a callback's role after a COMMIT sent in the last batch ([1e19c6e](https://github.com/oleg-tkachuk/limes/commit/1e19c6e97cd4c8d42549cbc64c1ec2285226227f))
+* **pgstore:** compare the policies' tenant setting with the catalog's operator ([440c14e](https://github.com/oleg-tkachuk/limes/commit/440c14e8dccf658721e1630f0f6e14e3a41ef009))
+* **pgstore:** hold a refund's key conflict to limes.refunds' own key ([073b01d](https://github.com/oleg-tkachuk/limes/commit/073b01ddc3520fc2846c043454a01f28b5639d81))
+* **pgstore:** pin the store's search path to pg_catalog in its transactions ([1c91448](https://github.com/oleg-tkachuk/limes/commit/1c914480ab37d5c7adfc2229308a8befb5931f2b))
+* **pgstore:** read the call's mark past cancellation when a callback returns nil ([da0f127](https://github.com/oleg-tkachuk/limes/commit/da0f12758b8beb773d1f322f04bd50f542b08bfa))
+
 ## [0.85.0](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.84.0...pgstore%2Fv0.85.0) (2026-11-23)
 
 ### Features
