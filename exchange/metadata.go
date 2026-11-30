@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -71,8 +72,15 @@ type AuthorizationServerMetadata struct {
 	GrantTypesSupported    []string `json:"grant_types_supported"`
 	ResponseTypesSupported []string `json:"response_types_supported"`
 	// TokenEndpointAuthMethodsSupported are how its clients authenticate
-	// (HandlerConfig.Authenticate), such as "tls_client_auth".
+	// (HandlerConfig.Authenticate), such as "tls_client_auth" or
+	// AuthMethodPrivateKeyJWT.
 	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported,omitempty"`
+	// TokenEndpointAuthSigningAlgValuesSupported are the algorithms a
+	// client's JWT may be signed with: RFC 8414 §2 requires them beside
+	// AuthMethodPrivateKeyJWT or client_secret_jwt, and
+	// clientauth.Authenticator.SigningAlgorithms gives them. "none" is
+	// refused.
+	TokenEndpointAuthSigningAlgValuesSupported []string `json:"token_endpoint_auth_signing_alg_values_supported,omitempty"`
 	// DPoPSigningAlgValuesSupported: dpop.SigningAlgorithms when the
 	// exchange binds capabilities to keys.
 	DPoPSigningAlgValuesSupported []string `json:"dpop_signing_alg_values_supported,omitempty"`
@@ -104,11 +112,21 @@ func NewResourceMetadataHandler(md ResourceMetadata) (http.Handler, error) {
 	return metadataHandler(md)
 }
 
+// AuthMethodPrivateKeyJWT names authentication by a JWT the client signs
+// with its own key (RFC 7523 §2.2; exchange/clientauth) in
+// token_endpoint_auth_methods_supported.
+const AuthMethodPrivateKeyJWT = "private_key_jwt"
+
+// algNone is the unsecured JWS algorithm, which no client's JWT may use
+// (RFC 8414 §2).
+const algNone = "none"
+
 // NewAuthorizationServerMetadataHandler serves md as the token exchange's
 // metadata to GET and HEAD, setting its grant and response types. It
 // refuses with limes.ErrInvalidConfig a document whose issuer is not an
 // https URL without a query or fragment (RFC 8414 §2), or whose token
-// endpoint, or JWKS URI when set, is not an https URL without a fragment.
+// endpoint, or JWKS URI when set, is not an https URL without a fragment,
+// or that names "none" among its signing algorithms.
 func NewAuthorizationServerMetadataHandler(md AuthorizationServerMetadata) (http.Handler, error) {
 	if err := checkIssuer("AuthorizationServerMetadata.Issuer", md.Issuer); err != nil {
 		return nil, err
@@ -120,6 +138,9 @@ func NewAuthorizationServerMetadataHandler(md AuthorizationServerMetadata) (http
 		if err := checkHTTPSURL("AuthorizationServerMetadata.JWKSURI", md.JWKSURI); err != nil {
 			return nil, err
 		}
+	}
+	if slices.Contains(md.TokenEndpointAuthSigningAlgValuesSupported, algNone) {
+		return nil, fmt.Errorf("%w: exchange: AuthorizationServerMetadata.TokenEndpointAuthSigningAlgValuesSupported names %q", limes.ErrInvalidConfig, algNone)
 	}
 	md.GrantTypesSupported, md.ResponseTypesSupported = []string{GrantTypeTokenExchange}, []string{}
 	return metadataHandler(md)

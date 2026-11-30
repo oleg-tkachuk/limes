@@ -322,6 +322,7 @@ func TestHandlerTellsAnUnauthorizedClientFromAnUnauthenticatedOne(t *testing.T) 
 		"a plain error":          {errors.New("bad credentials"), http.StatusUnauthorized, codeInvalidClient, slog.LevelWarn, "exchange request refused"},
 		"a server error":         {ErrServerError, http.StatusInternalServerError, codeServerError, slog.LevelError, "exchange: server error"},
 		"a server error wrapped": {fmt.Errorf("look up client %s: %w", mcpServer, ErrServerError), http.StatusInternalServerError, codeServerError, slog.LevelError, "exchange: server error"},
+		"past its replay share":  {fmt.Errorf("client %s: %w", mcpServer, dpop.ErrReplayQuota), http.StatusTooManyRequests, codeTemporarilyUnavailable, slog.LevelWarn, "exchange request refused"},
 	} {
 		logs := &records{}
 		h, err := NewHandler(HandlerConfig{

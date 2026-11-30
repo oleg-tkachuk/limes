@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/oleg-tkachuk/limes"
+	"github.com/oleg-tkachuk/limes/dpop"
 )
 
 // The introspection request's parameters (RFC 7662 §2.1).
@@ -38,9 +39,10 @@ type IntrospectionConfig struct {
 	// RFC 7662 §2.1 requires, so the endpoint is no oracle for whoever holds
 	// a token. An error that is or wraps ErrUnauthorizedClient refuses one
 	// authenticated but not allowed to introspect: 400 unauthorized_client.
-	// One that is or wraps ErrServerError is answered 500 server_error, and
-	// any other error refuses it as ErrInvalidClient, both as the token
-	// endpoint answers them (HandlerConfig.Authenticate). Required.
+	// One that is or wraps ErrServerError is answered 500 server_error; one
+	// that wraps dpop.ErrReplayQuota, 429 temporarily_unavailable; and any
+	// other error refuses it as ErrInvalidClient, each as the token endpoint
+	// answers it (HandlerConfig.Authenticate). Required.
 	Authenticate func(r *http.Request) (Client, error)
 	// Audiences are the audiences of the tokens a client may learn about
 	// (RFC 7662 §4): a token whose aud names none of them is answered
@@ -302,6 +304,8 @@ func (h *IntrospectionHandler) refuse(w http.ResponseWriter, r *http.Request, er
 		status, code, description = http.StatusInternalServerError, codeServerError, ""
 	case errors.Is(err, ErrUnauthorizedClient):
 		code, description = codeUnauthorizedClient, "The client may not introspect tokens."
+	case errors.Is(err, dpop.ErrReplayQuota):
+		status, code, description = http.StatusTooManyRequests, codeTemporarilyUnavailable, descriptionTemporarilyUnavailable
 	case errors.Is(err, ErrInvalidClient):
 		status, code, description = challengeClient(w, r), codeInvalidClient, descriptionInvalidClient
 	}

@@ -6,8 +6,9 @@ Exchanging an identity provider's token for a capability (RFC 8693). Part of the
 
 | Package | |
 |---|---|
-| [`github.com/oleg-tkachuk/limes/exchange`](#exchange) | 39 declarations |
+| [`github.com/oleg-tkachuk/limes/exchange`](#exchange) | 40 declarations |
 | [`github.com/oleg-tkachuk/limes/exchange/jwtverify`](#jwtverify) | 5 declarations |
+| [`github.com/oleg-tkachuk/limes/exchange/clientauth`](#clientauth) | 5 declarations |
 
 <a id="exchange"></a><a id="package-exchange"></a>
 
@@ -71,6 +72,17 @@ const (
 ```
 
 The well-known paths the metadata documents are served under (RFC 9728 §3, RFC 8414 §3), between a URL's host and its path.
+
+<sub>[exchange/metadata.go](../../exchange/metadata.go)</sub>
+<a id="exchange.AuthMethodPrivateKeyJWT"></a>
+
+### exchange.AuthMethodPrivateKeyJWT
+
+```go
+const AuthMethodPrivateKeyJWT = "private_key_jwt"
+```
+
+AuthMethodPrivateKeyJWT names authentication by a JWT the client signs with its own key (RFC 7523 §2.2; exchange/clientauth) in token\_endpoint\_auth\_methods\_supported.
 
 <sub>[exchange/metadata.go](../../exchange/metadata.go)</sub>
 <a id="exchange.AuthorizationDetailsTypeCaveats"></a>
@@ -209,7 +221,7 @@ ErrorCodes is every error code ErrorOf answers with, in a fixed order.
 func NewAuthorizationServerMetadataHandler(md AuthorizationServerMetadata) (http.Handler, error)
 ```
 
-NewAuthorizationServerMetadataHandler serves md as the token exchange's metadata to GET and HEAD, setting its grant and response types. It refuses with limes.ErrInvalidConfig a document whose issuer is not an https URL without a query or fragment (RFC 8414 §2), or whose token endpoint, or JWKS URI when set, is not an https URL without a fragment.
+NewAuthorizationServerMetadataHandler serves md as the token exchange's metadata to GET and HEAD, setting its grant and response types. It refuses with limes.ErrInvalidConfig a document whose issuer is not an https URL without a query or fragment (RFC 8414 §2), or whose token endpoint, or JWKS URI when set, is not an https URL without a fragment, or that names "none" among its signing algorithms.
 
 <sub>[exchange/metadata.go](../../exchange/metadata.go)</sub>
 <a id="exchange.NewResourceMetadataHandler"></a>
@@ -286,8 +298,15 @@ type AuthorizationServerMetadata struct {
 	GrantTypesSupported    []string `json:"grant_types_supported"`
 	ResponseTypesSupported []string `json:"response_types_supported"`
 	// TokenEndpointAuthMethodsSupported are how its clients authenticate
-	// (HandlerConfig.Authenticate), such as "tls_client_auth".
+	// (HandlerConfig.Authenticate), such as "tls_client_auth" or
+	// AuthMethodPrivateKeyJWT.
 	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported,omitempty"`
+	// TokenEndpointAuthSigningAlgValuesSupported are the algorithms a
+	// client's JWT may be signed with: RFC 8414 §2 requires them beside
+	// AuthMethodPrivateKeyJWT or client_secret_jwt, and
+	// clientauth.Authenticator.SigningAlgorithms gives them. "none" is
+	// refused.
+	TokenEndpointAuthSigningAlgValuesSupported []string `json:"token_endpoint_auth_signing_alg_values_supported,omitempty"`
 	// DPoPSigningAlgValuesSupported: dpop.SigningAlgorithms when the
 	// exchange binds capabilities to keys.
 	DPoPSigningAlgValuesSupported []string `json:"dpop_signing_alg_values_supported,omitempty"`
@@ -544,7 +563,9 @@ type HandlerConfig struct {
 	// ErrUnauthorizedClient refuses an authenticated client that may not
 	// exchange: 400 unauthorized_client. One that is or wraps ErrServerError
 	// is the server's failure: 500 server_error, the error logged at ERROR
-	// and kept out of the body, so name the client in it. Any other error
+	// and kept out of the body, so name the client in it. One that wraps
+	// dpop.ErrReplayQuota is a client past its share of a replay cache, as
+	// exchange/clientauth returns: 429 temporarily_unavailable. Any other error
 	// refuses the client as not authenticated, ErrInvalidClient:
 	// invalid_client, 401 with a challenge in the scheme of its
 	// Authorization header, or 400 when it sent none (mTLS, a client
@@ -584,9 +605,10 @@ type IntrospectionConfig struct {
 	// RFC 7662 §2.1 requires, so the endpoint is no oracle for whoever holds
 	// a token. An error that is or wraps ErrUnauthorizedClient refuses one
 	// authenticated but not allowed to introspect: 400 unauthorized_client.
-	// One that is or wraps ErrServerError is answered 500 server_error, and
-	// any other error refuses it as ErrInvalidClient, both as the token
-	// endpoint answers them (HandlerConfig.Authenticate). Required.
+	// One that is or wraps ErrServerError is answered 500 server_error; one
+	// that wraps dpop.ErrReplayQuota, 429 temporarily_unavailable; and any
+	// other error refuses it as ErrInvalidClient, each as the token endpoint
+	// answers it (HandlerConfig.Authenticate). Required.
 	Authenticate func(r *http.Request) (Client, error)
 	// Audiences are the audiences of the tokens a client may learn about
 	// (RFC 7662 §4): a token whose aud names none of them is answered
@@ -1053,3 +1075,152 @@ func (v *Verifier) VerifySubject(ctx context.Context, token string) (exchange.Su
 VerifySubject verifies token as an RFC 9068 access token of the configured issuer: its type and algorithm, its signature under the issuer's keys (the key its kid names, which it must name), its lifetime, and every claim the profile requires. A token it refuses is exchange.ErrInvalidGrant; keys it cannot get are another error, the server's.
 
 <sub>[exchange/jwtverify/jwtverify.go](../../exchange/jwtverify/jwtverify.go)</sub>
+
+<a id="clientauth"></a><a id="package-clientauth"></a>
+
+## Package clientauth
+
+`import "github.com/oleg-tkachuk/limes/exchange/clientauth"`
+
+Package clientauth authenticates the clients of the exchange's endpoints by private\_key\_jwt: a JWT the client signs with its own key (RFC 7523 §2.2), held to RFC 10070's audience rule: the method exchange.AuthMethodPrivateKeyJWT names. Authenticator.Authenticate is a HandlerConfig.Authenticate and an IntrospectionConfig.Authenticate. Like exchange/jwtverify, it is a package of its own so that package exchange links no JOSE library (docs/adr/0010-exchange-jose-subpackage.md).
+
+<a id="clientauth.AssertionTypeJWTBearer"></a><a id="clientauth.TypeClientAuthentication"></a><a id="clientauth.TypeClientAuthenticationMedia"></a>
+
+### clientauth.AssertionTypeJWTBearer, clientauth.TypeClientAuthentication, clientauth.TypeClientAuthenticationMedia
+
+```go
+const (
+	// AssertionTypeJWTBearer is the client_assertion_type of a JWT client
+	// assertion (RFC 7523 §2.2).
+	AssertionTypeJWTBearer = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" //nolint:gosec // G101: a registered URN, no credential
+	// TypeClientAuthentication is the explicit typ of a client
+	// authentication JWT, and TypeClientAuthenticationMedia its media type
+	// (RFC 10070).
+	TypeClientAuthentication      = "client-authentication+jwt"
+	TypeClientAuthenticationMedia = "application/client-authentication+jwt"
+)
+```
+
+The names private\_key\_jwt goes by on the wire.
+
+<sub>[exchange/clientauth/clientauth.go](../../exchange/clientauth/clientauth.go)</sub>
+<a id="clientauth.DefaultMaxAge"></a>
+
+### clientauth.DefaultMaxAge
+
+```go
+const DefaultMaxAge = 5 * time.Minute
+```
+
+DefaultMaxAge is how long after it was issued an assertion is accepted when the config names no MaxAge: long enough for a request in flight, and short enough that the replay cache holds its jti briefly.
+
+<sub>[exchange/clientauth/clientauth.go](../../exchange/clientauth/clientauth.go)</sub>
+<a id="clientauth.Authenticator"></a>
+
+### clientauth.Authenticator
+
+```go
+type Authenticator struct {
+	// contains filtered or unexported fields
+}
+```
+
+Authenticator authenticates clients by private\_key\_jwt.
+
+<sub>[exchange/clientauth/clientauth.go](../../exchange/clientauth/clientauth.go)</sub>
+<a id="clientauth.New"></a>
+
+#### clientauth.New
+
+```go
+func New(cfg Config) (*Authenticator, error)
+```
+
+New builds an Authenticator, refusing with limes.ErrInvalidConfig a config with an issuer that is no issuer identifier, no client lookup, no replay cache, an algorithm that is not asymmetric, or a negative MaxAge or ClockSkew.
+
+<sub>[exchange/clientauth/clientauth.go](../../exchange/clientauth/clientauth.go)</sub>
+<a id="clientauth.Authenticator.Authenticate"></a>
+
+#### clientauth.Authenticator.Authenticate
+
+```go
+func (a *Authenticator) Authenticate(r *http.Request) (exchange.Client, error)
+```
+
+Authenticate authenticates the client of r by the JWT in its client\_assertion form parameter (RFC 7523 §2.2), reading r.PostForm as the exchange's endpoints leave it, bounded. The assertion is refused unless: it is the only method the request uses, with no Authorization header; its typ is none, JWT or the explicit type; it is signed with an accepted algorithm by a key of the client its iss names; its iss and sub are that client\_id, and so is a client\_id parameter sent beside it; its aud is the issuer alone; it is unexpired and within MaxAge; and its jti is new. A refusal is exchange.ErrInvalidClient, which says nothing of the check that failed; a client past its share of the replay cache, dpop.ErrReplayQuota; the registry or the replay cache failing, exchange.ErrServerError.
+
+<sub>[exchange/clientauth/clientauth.go](../../exchange/clientauth/clientauth.go)</sub>
+<a id="clientauth.Authenticator.SigningAlgorithms"></a>
+
+#### clientauth.Authenticator.SigningAlgorithms
+
+```go
+func (a *Authenticator) SigningAlgorithms() []string
+```
+
+SigningAlgorithms are the algorithms an assertion may be signed with, for AuthorizationServerMetadata.TokenEndpointAuthSigningAlgValuesSupported. Each call returns a fresh slice.
+
+<sub>[exchange/clientauth/clientauth.go](../../exchange/clientauth/clientauth.go)</sub>
+<a id="clientauth.Config"></a>
+
+### clientauth.Config
+
+```go
+type Config struct {
+	// Issuer is the authorization server's issuer identifier, an https URL
+	// without a query or fragment (RFC 8414 §2): an assertion's aud must be
+	// it, and nothing else (RFC 10070). Required.
+	Issuer string
+	// Clients looks a client up by its client_id: found is false for one the
+	// registry does not hold, which is refused as not authenticated. An
+	// error is the registry's failure, answered as the server's. Required.
+	Clients func(ctx context.Context, clientID string) (c RegisteredClient, found bool, err error)
+	// Replay refuses an assertion's jti seen before. It may be the cache a
+	// dpop.Verifier uses: an assertion's entries are kept apart from proofs',
+	// each client holding a share of its own for them. An entry lives until
+	// the assertion would be refused as stale, MaxAge and the skew at most,
+	// so a client's share must hold its peak requests over that time: the
+	// default dpop.DefaultReplayEntriesPerHolder over DefaultMaxAge is some
+	// three a second. A client past it is answered 429
+	// temporarily_unavailable (Authenticate wraps dpop.ErrReplayQuota).
+	// Required: without it a captured assertion is good until it expires.
+	Replay dpop.ReplayCache
+	// Algorithms are the JWS algorithms accepted. Empty: every asymmetric
+	// one exchange/jwtverify accepts (jwtverify.DefaultAlgorithms), which
+	// are the only ones a config may name.
+	Algorithms []string
+	// MaxAge bounds how long after its iat an assertion is accepted, and,
+	// for one without an iat, how far ahead its exp may be. Zero:
+	// DefaultMaxAge; negative is refused.
+	MaxAge time.Duration
+	// ClockSkew is how far exp, nbf and iat may be off the clock: the
+	// client's clock is not the server's. Zero: limes.DefaultLeeway;
+	// negative is refused.
+	ClockSkew time.Duration
+	// Now is the clock. Nil: time.Now.
+	Now func() time.Time
+}
+```
+
+Config configures an Authenticator.
+
+<sub>[exchange/clientauth/clientauth.go](../../exchange/clientauth/clientauth.go)</sub>
+<a id="clientauth.RegisteredClient"></a>
+
+### clientauth.RegisteredClient
+
+```go
+type RegisteredClient struct {
+	// Client is what the endpoint is told of the client once it is
+	// authenticated. Its ID is the client_id the assertion names.
+	Client exchange.Client
+	// JWKS is the client's public keys, a JWK Set document (RFC 7517 §5):
+	// the jwks of its registration (RFC 7591 §2). An assertion naming a kid
+	// is checked under that key; one naming none, under the set's only key.
+	JWKS []byte
+}
+```
+
+RegisteredClient is what the consumer's registry holds of a client.
+
+<sub>[exchange/clientauth/clientauth.go](../../exchange/clientauth/clientauth.go)</sub>

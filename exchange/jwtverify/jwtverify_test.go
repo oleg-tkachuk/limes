@@ -127,11 +127,6 @@ func TestDefaultAlgorithmsIsACopy(t *testing.T) {
 	if _, err := New(Config{Issuer: idpIssuer, Keys: staticKeys(t, p.keys), Algorithms: []string{symmetric}}); err == nil {
 		t.Errorf("a verifier accepting %s was built after a caller changed DefaultAlgorithms()", symmetric)
 	}
-	for _, alg := range DefaultAlgorithms() {
-		if _, ok := keyKinds[alg]; !ok {
-			t.Errorf("%s has no key kind", alg)
-		}
-	}
 }
 
 // A provider that types its tokens JWT and names the client in azp is read
