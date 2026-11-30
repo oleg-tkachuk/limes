@@ -2,6 +2,12 @@
 
 Every release of the exchange module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.28.1](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.0...exchange%2Fv0.28.1) (2026-11-30)
+
+### Bug Fixes
+
+* **exchange:** hold a client assertion's jti past its last accepted instant ([5b2f69d](https://github.com/oleg-tkachuk/limes/commit/5b2f69de104d0df7fffc18860c136a64094e4692))
+
 ## [0.28.0](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.27.0...exchange%2Fv0.28.0) (2026-11-30)
 
 ### Features
