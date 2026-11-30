@@ -99,7 +99,7 @@ func (s *Store) insert(ctx context.Context, tx pgx.Tx, c limes.Capability, capab
 		return fmt.Errorf("%w: %s", limes.ErrAlreadyExists, c.ID)
 	}
 	if s.checkTenant != nil {
-		if err := s.checkTenant(ctx, tx, c.Subject.TenantID); err != nil {
+		if err := asConsumer(tx, func() error { return s.checkTenant(ctx, tx, c.Subject.TenantID) }); err != nil {
 			return err
 		}
 	}

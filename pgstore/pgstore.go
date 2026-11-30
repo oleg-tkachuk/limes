@@ -600,6 +600,7 @@ func (c conn) runTx(ctx context.Context, writes bool, fn func(pgx.Tx) error) err
 		if err != nil {
 			return errScope(err)
 		}
+		deferred.held = append(deferred.held, pinSearchPath())
 		return fn(deferred)
 	}, commitErr)
 	if deferred != nil && deferred.discarded {
@@ -661,7 +662,7 @@ func (c conn) inEveryTenantTx(ctx context.Context, fn func(pgx.Tx) error) error 
 func (c conn) admitting(ctx context.Context, tenant uuid.UUID, fn func(pgx.Tx) error) func(pgx.Tx) error {
 	return func(tx pgx.Tx) error {
 		if c.checkScope != nil {
-			if err := c.checkScope(ctx, tx, tenant); err != nil {
+			if err := asConsumer(tx, func() error { return c.checkScope(ctx, tx, tenant) }); err != nil {
 				return err
 			}
 		}
