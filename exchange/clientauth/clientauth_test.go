@@ -361,6 +361,14 @@ func TestNewRefusesABadConfig(t *testing.T) {
 		"none":                 func(c *Config) { c.Algorithms = []string{jwa.NoSignature().String()} },
 		"a negative MaxAge":    func(c *Config) { c.MaxAge = -time.Second },
 		"a negative skew":      func(c *Config) { c.ClockSkew = -time.Second },
+		"a duplicate algorithm": func(c *Config) {
+			c.Algorithms = []string{jwa.ES256().String(), jwa.RS256().String(), jwa.ES256().String()}
+		},
+		// MaxAge and the skew are added as a Duration for an assertion
+		// without an iat: a sum past its range would wrap negative and
+		// refuse every such assertion.
+		"a MaxAge the skew overflows": func(c *Config) { c.MaxAge = maxDuration - limes.DefaultLeeway + time.Nanosecond },
+		"a skew MaxAge overflows":     func(c *Config) { c.ClockSkew = maxDuration - DefaultMaxAge + time.Nanosecond },
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := good
@@ -369,6 +377,11 @@ func TestNewRefusesABadConfig(t *testing.T) {
 				t.Errorf("err = %v, want ErrInvalidConfig", err)
 			}
 		})
+	}
+	edge := good
+	edge.MaxAge = maxDuration - limes.DefaultLeeway
+	if _, err := New(edge); err != nil {
+		t.Errorf("a MaxAge the skew just fits beside: %v", err)
 	}
 	a, err := New(good)
 	if err != nil {
@@ -387,6 +400,19 @@ func TestAuthenticateHoldsToTheConfiguredAlgorithms(t *testing.T) {
 	f := newFixture(t, func(c *Config) { c.Algorithms = []string{jwa.ES256().String()} })
 	_, err := f.auth.Authenticate(request(t, form(f.assertion(t, claims()))))
 	wantRefused(t, err)
+}
+
+// The longest MaxAge an assertion without an iat is accepted under: one
+// expiring that far ahead authenticates, rather than the sum with the skew
+// wrapping and refusing it.
+func TestAuthenticateTakesTheLongestMaxAge(t *testing.T) {
+	f := newFixture(t, func(c *Config) { c.MaxAge = maxDuration - limes.DefaultLeeway })
+	c := claims()
+	delete(c, "iat")
+	c[claimExpiry] = testNow.Add(time.Hour).Unix()
+	if _, err := f.auth.Authenticate(request(t, form(f.assertion(t, c)))); err != nil {
+		t.Fatalf("an assertion without iat under the longest MaxAge: %v", err)
+	}
 }
 
 // globalTruncation is a truncation of the clock jwx may be set to for the
