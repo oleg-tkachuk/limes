@@ -326,6 +326,9 @@ func (a *Authenticator) verify(ctx context.Context, assertion string, alg jwa.Si
 		jwt.WithClock(jwt.ClockFunc(a.cfg.Now)), jwt.WithAcceptableSkew(a.cfg.ClockSkew),
 		// A string claim given as null is refused, not read as "".
 		jwt.WithStrictStringClaims(true),
+		// Times compared to the instant, whatever jwt.Settings another
+		// package gives the process.
+		jwt.WithTruncation(0),
 	}
 	for _, claim := range []string{claimIssuer, claimSubject, claimAudience, claimExpiry, claimJWTID} {
 		opts = append(opts, jwt.WithRequiredClaim(claim))

@@ -16,6 +16,7 @@ import (
 	"github.com/lestrrat-go/jwx/v4/jwa"
 	"github.com/lestrrat-go/jwx/v4/jwk"
 	"github.com/lestrrat-go/jwx/v4/jws"
+	"github.com/lestrrat-go/jwx/v4/jwt"
 
 	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/dpop"
@@ -385,6 +386,31 @@ func TestNewRefusesABadConfig(t *testing.T) {
 func TestAuthenticateHoldsToTheConfiguredAlgorithms(t *testing.T) {
 	f := newFixture(t, func(c *Config) { c.Algorithms = []string{jwa.ES256().String()} })
 	_, err := f.auth.Authenticate(request(t, form(f.assertion(t, claims()))))
+	wantRefused(t, err)
+}
+
+// globalTruncation is a truncation of the clock jwx may be set to for the
+// whole process: an hour, so an assertion issued minutes ahead compares as
+// issued now.
+const globalTruncation = time.Hour
+
+// An assertion's times are compared to the instant, whatever truncation
+// another package sets jwx to for the whole process.
+func TestAuthenticateIgnoresAGlobalTruncation(t *testing.T) {
+	if err := jwt.Settings(jwt.WithTruncation(globalTruncation)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := jwt.Settings(jwt.WithTruncation(0)); err != nil {
+			t.Error(err)
+		}
+	})
+	f := newFixture(t, nil)
+	ahead := claims()
+	// Issued past the skew from now, but within the hour testNow starts.
+	ahead["iat"] = testNow.Add(limes.DefaultLeeway + time.Minute).Unix()
+	ahead[claimExpiry] = testNow.Add(limes.DefaultLeeway + time.Minute + testLifetime).Unix()
+	_, err := f.auth.Authenticate(request(t, form(f.assertion(t, ahead))))
 	wantRefused(t, err)
 }
 
