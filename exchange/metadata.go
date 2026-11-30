@@ -78,8 +78,8 @@ type AuthorizationServerMetadata struct {
 	// TokenEndpointAuthSigningAlgValuesSupported are the algorithms a
 	// client's JWT may be signed with: RFC 8414 §2 requires them beside
 	// AuthMethodPrivateKeyJWT or client_secret_jwt, and
-	// clientauth.Authenticator.SigningAlgorithms gives them. "none" is
-	// refused.
+	// clientauth.Authenticator.SigningAlgorithms gives them. "none", in
+	// any case, is refused.
 	TokenEndpointAuthSigningAlgValuesSupported []string `json:"token_endpoint_auth_signing_alg_values_supported,omitempty"`
 	// DPoPSigningAlgValuesSupported: dpop.SigningAlgorithms when the
 	// exchange binds capabilities to keys.
@@ -126,7 +126,7 @@ const algNone = "none"
 // refuses with limes.ErrInvalidConfig a document whose issuer is not an
 // https URL without a query or fragment (RFC 8414 §2), or whose token
 // endpoint, or JWKS URI when set, is not an https URL without a fragment,
-// or that names "none" among its signing algorithms.
+// or that names "none", in any case, among its signing algorithms.
 func NewAuthorizationServerMetadataHandler(md AuthorizationServerMetadata) (http.Handler, error) {
 	if err := checkIssuer("AuthorizationServerMetadata.Issuer", md.Issuer); err != nil {
 		return nil, err
@@ -139,8 +139,10 @@ func NewAuthorizationServerMetadataHandler(md AuthorizationServerMetadata) (http
 			return nil, err
 		}
 	}
-	if slices.Contains(md.TokenEndpointAuthSigningAlgValuesSupported, algNone) {
-		return nil, fmt.Errorf("%w: exchange: AuthorizationServerMetadata.TokenEndpointAuthSigningAlgValuesSupported names %q", limes.ErrInvalidConfig, algNone)
+	// In any case: a client library comparing algorithm names loosely
+	// would read "None" as the unsecured algorithm too.
+	if i := slices.IndexFunc(md.TokenEndpointAuthSigningAlgValuesSupported, func(alg string) bool { return strings.EqualFold(alg, algNone) }); i >= 0 {
+		return nil, fmt.Errorf("%w: exchange: AuthorizationServerMetadata.TokenEndpointAuthSigningAlgValuesSupported names %q", limes.ErrInvalidConfig, md.TokenEndpointAuthSigningAlgValuesSupported[i])
 	}
 	md.GrantTypesSupported, md.ResponseTypesSupported = []string{GrantTypeTokenExchange}, []string{}
 	return metadataHandler(md)

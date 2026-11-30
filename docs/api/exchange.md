@@ -221,7 +221,7 @@ ErrorCodes is every error code ErrorOf answers with, in a fixed order.
 func NewAuthorizationServerMetadataHandler(md AuthorizationServerMetadata) (http.Handler, error)
 ```
 
-NewAuthorizationServerMetadataHandler serves md as the token exchange's metadata to GET and HEAD, setting its grant and response types. It refuses with limes.ErrInvalidConfig a document whose issuer is not an https URL without a query or fragment (RFC 8414 §2), or whose token endpoint, or JWKS URI when set, is not an https URL without a fragment, or that names "none" among its signing algorithms.
+NewAuthorizationServerMetadataHandler serves md as the token exchange's metadata to GET and HEAD, setting its grant and response types. It refuses with limes.ErrInvalidConfig a document whose issuer is not an https URL without a query or fragment (RFC 8414 §2), or whose token endpoint, or JWKS URI when set, is not an https URL without a fragment, or that names "none", in any case, among its signing algorithms.
 
 <sub>[exchange/metadata.go](../../exchange/metadata.go)</sub>
 <a id="exchange.NewResourceMetadataHandler"></a>
@@ -304,8 +304,8 @@ type AuthorizationServerMetadata struct {
 	// TokenEndpointAuthSigningAlgValuesSupported are the algorithms a
 	// client's JWT may be signed with: RFC 8414 §2 requires them beside
 	// AuthMethodPrivateKeyJWT or client_secret_jwt, and
-	// clientauth.Authenticator.SigningAlgorithms gives them. "none" is
-	// refused.
+	// clientauth.Authenticator.SigningAlgorithms gives them. "none", in
+	// any case, is refused.
 	TokenEndpointAuthSigningAlgValuesSupported []string `json:"token_endpoint_auth_signing_alg_values_supported,omitempty"`
 	// DPoPSigningAlgValuesSupported: dpop.SigningAlgorithms when the
 	// exchange binds capabilities to keys.
