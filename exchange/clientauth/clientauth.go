@@ -61,6 +61,12 @@ const (
 	claimJWTID    = "jti"
 )
 
+// replayNamespace prefixes an assertion's entry in the replay cache, its
+// key and its holder alike: an assertion and a DPoP proof are never the
+// same id, and a client's assertions take a share of their own, apart from
+// its proofs', in a cache the two share.
+const replayNamespace = "client-assertion:"
+
 // DefaultMaxAge is how long after it was issued an assertion is accepted
 // when the config names no MaxAge: long enough for a request in flight, and
 // short enough that the replay cache holds its jti briefly.
@@ -94,11 +100,13 @@ type Config struct {
 	// error is the registry's failure, answered as the server's. Required.
 	Clients func(ctx context.Context, clientID string) (c RegisteredClient, found bool, err error)
 	// Replay refuses an assertion's jti seen before. It may be the cache a
-	// dpop.Verifier uses: an entry is the assertion's key thumbprint and
-	// jti, held for the client (Client.ID) until the assertion would be
-	// refused as stale, MaxAge and the skew at most. Its share per holder
-	// then counts the client's assertions and DPoP proofs together, so a
-	// client making more requests than the share in that time is refused.
+	// dpop.Verifier uses: an assertion's entries are kept apart from proofs',
+	// each client holding a share of its own for them. An entry lives until
+	// the assertion would be refused as stale, MaxAge and the skew at most,
+	// so a client's share must hold its peak requests over that time: the
+	// default dpop.DefaultReplayEntriesPerHolder over DefaultMaxAge is some
+	// three a second. A client past it is answered 429
+	// temporarily_unavailable (Authenticate wraps dpop.ErrReplayQuota).
 	// Required: without it a captured assertion is good until it expires.
 	Replay dpop.ReplayCache
 	// Algorithms are the JWS algorithms accepted. Empty: every asymmetric
@@ -178,7 +186,8 @@ func (a *Authenticator) SigningAlgorithms() []string { return slices.Clone(a.cfg
 // client_id, and so is a client_id parameter sent beside it; its aud is the
 // issuer alone; it is unexpired and within MaxAge; and its jti is new. A
 // refusal is exchange.ErrInvalidClient, which says nothing of the check that
-// failed; the registry or the replay cache failing is exchange.ErrServerError.
+// failed; a client past its share of the replay cache, dpop.ErrReplayQuota;
+// the registry or the replay cache failing, exchange.ErrServerError.
 func (a *Authenticator) Authenticate(r *http.Request) (exchange.Client, error) {
 	assertion, formClientID, err := assertionOf(r)
 	if err != nil {
@@ -348,13 +357,17 @@ func (a *Authenticator) recordOnce(ctx context.Context, tok jwt.Token, key jwk.K
 	}
 	jti, _ := tok.JwtID()
 	seen, err := a.cfg.Replay.Seen(ctx, dpop.ReplayEntry{
-		JKT: base64.RawURLEncoding.EncodeToString(thumbprint), JTI: jti, Holder: clientID, ExpiresAt: until,
+		JKT:    replayNamespace + base64.RawURLEncoding.EncodeToString(thumbprint),
+		JTI:    jti,
+		Holder: replayNamespace + clientID,
+		// ExpiresAt bounds how long the entry holds its share.
+		ExpiresAt: until,
 	})
 	switch {
 	case errors.Is(err, dpop.ErrReplayQuota):
-		// The client's own share is used up: its assertion is refused, not
-		// recorded, and the answer is not DPoP's.
-		return fmt.Errorf("%w: clientauth: client %q's assertion: %v", exchange.ErrInvalidClient, clientID, err) //nolint:errorlint // not wrapped: the endpoints answer dpop.ErrReplayQuota as DPoP's
+		// The client is authenticated, but past its share: told to retry
+		// later (429), not that its credentials are wrong.
+		return errs.Errorf("clientauth: client %q's assertion not recorded: %w", clientID, err)
 	case err != nil:
 		return errs.Errorf("%w: clientauth: record client %q's assertion: %w", exchange.ErrServerError, clientID, err)
 	case seen:

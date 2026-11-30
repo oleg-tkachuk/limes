@@ -12,6 +12,7 @@ import (
 	"uuid"
 
 	"github.com/oleg-tkachuk/limes"
+	"github.com/oleg-tkachuk/limes/dpop"
 	"github.com/oleg-tkachuk/limes/exchange"
 	"github.com/oleg-tkachuk/limes/memstore"
 )
@@ -96,8 +97,9 @@ func exchangeWith(t *testing.T, h http.Handler, assertion string) (int, string) 
 }
 
 // Through the token endpoint: a valid assertion is granted, a refused one
-// is invalid_client with 400 (no Authorization header was sent), and the
-// registry failing is server_error.
+// is invalid_client with 400 (no Authorization header was sent), a client
+// past its replay share is asked to retry later, and the registry failing
+// is server_error.
 func TestTheTokenEndpointAuthenticatesByAssertion(t *testing.T) {
 	f := newFixture(t, nil)
 	h := newHandler(t, f.auth)
@@ -114,6 +116,14 @@ func TestTheTokenEndpointAuthenticatesByAssertion(t *testing.T) {
 	if status, code := exchangeWith(t, h, f.assertion(t, claims())); status != http.StatusBadRequest || code != "invalid_client" {
 		t.Errorf("a replayed assertion: %d %s, want 400 invalid_client", status, code)
 	}
+
+	f.cache.err = dpop.ErrReplayQuota
+	full := claims()
+	full[claimJWTID] = "assertion-4"
+	if status, code := exchangeWith(t, h, f.assertion(t, full)); status != http.StatusTooManyRequests || code != "temporarily_unavailable" {
+		t.Errorf("past its replay share: %d %s, want 429 temporarily_unavailable", status, code)
+	}
+	f.cache.err = nil
 
 	f.lookup = func(context.Context, string) (RegisteredClient, bool, error) {
 		return RegisteredClient{}, false, errors.New("registry unreachable")

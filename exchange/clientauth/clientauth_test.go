@@ -233,8 +233,9 @@ func TestAuthenticateRefusesAReplay(t *testing.T) {
 	_, err := f.auth.Authenticate(request(t, form(assertion)))
 	wantRefused(t, err)
 	e := f.cache.entries[0]
-	if e.JTI != testJTI || e.Holder != testClientID || e.JKT == "" {
-		t.Errorf("entry = %+v, want jti %q held for %q under a thumbprint", e, testJTI, testClientID)
+	// Apart from the client's DPoP proofs: its own key and share.
+	if e.JTI != testJTI || e.Holder != replayNamespace+testClientID || !strings.HasPrefix(e.JKT, replayNamespace) || len(e.JKT) == len(replayNamespace) {
+		t.Errorf("entry = %+v, want jti %q held for %q under a thumbprint, both in %q", e, testJTI, testClientID, replayNamespace)
 	}
 	// exp comes before iat + MaxAge here.
 	if want := testNow.Add(testLifetime + limes.DefaultLeeway); !e.ExpiresAt.Equal(want) {
@@ -256,12 +257,14 @@ func TestAuthenticateHoldsAJTIForMaxAgeAtMost(t *testing.T) {
 }
 
 // The registry, the keys it holds and the replay cache failing are the
-// server's failure; a client past its share of the cache is refused.
+// server's failure; a client past its share of the cache is authenticated
+// but asked to retry later: dpop.ErrReplayQuota, not a refusal.
 func TestAuthenticateTellsTheServersFailures(t *testing.T) {
 	broken := errors.New("store unreachable")
 	for name, tc := range map[string]struct {
 		edit       func(*fixture)
 		serverFail bool
+		quota      bool
 	}{
 		"the registry fails": {edit: func(f *fixture) {
 			f.lookup = func(context.Context, string) (RegisteredClient, bool, error) {
@@ -279,14 +282,16 @@ func TestAuthenticateTellsTheServersFailures(t *testing.T) {
 			}
 		}, serverFail: true},
 		"the replay cache fails":     {edit: func(f *fixture) { f.cache.err = broken }, serverFail: true},
-		"the client's share is used": {edit: func(f *fixture) { f.cache.err = dpop.ErrReplayQuota }},
+		"the client's share is used": {edit: func(f *fixture) { f.cache.err = dpop.ErrReplayQuota }, quota: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, nil)
 			tc.edit(f)
 			_, err := f.auth.Authenticate(request(t, form(f.assertion(t, claims()))))
-			if !tc.serverFail {
-				wantRefused(t, err)
+			if tc.quota {
+				if !errors.Is(err, dpop.ErrReplayQuota) || errors.Is(err, exchange.ErrInvalidClient) || errors.Is(err, exchange.ErrServerError) {
+					t.Fatalf("err = %v, want dpop.ErrReplayQuota alone", err)
+				}
 				return
 			}
 			if !errors.Is(err, exchange.ErrServerError) {
@@ -405,4 +410,22 @@ func setOf(t *testing.T, keys ...jwk.Key) []byte {
 		t.Fatal(err)
 	}
 	return doc
+}
+
+// A client's DPoP proofs and its assertions hold shares of their own in a
+// cache they share: proofs that fill the client's share leave its
+// assertions accepted.
+func TestAssertionsTakeAShareApartFromProofs(t *testing.T) {
+	shared, err := dpop.NewMemoryReplayCache(dpop.MemoryReplayCacheConfig{EntriesPerHolder: 1, Now: testClock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := dpop.ReplayEntry{JKT: "proof-key", JTI: testJTI, Holder: testClientID, ExpiresAt: testNow.Add(time.Minute)}
+	if _, err := shared.Seen(t.Context(), proof); err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t, func(c *Config) { c.Replay = shared })
+	if _, err := f.auth.Authenticate(request(t, form(f.assertion(t, claims())))); err != nil {
+		t.Fatalf("an assertion beside a full share of proofs: %v", err)
+	}
 }

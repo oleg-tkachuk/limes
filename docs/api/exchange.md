@@ -563,7 +563,9 @@ type HandlerConfig struct {
 	// ErrUnauthorizedClient refuses an authenticated client that may not
 	// exchange: 400 unauthorized_client. One that is or wraps ErrServerError
 	// is the server's failure: 500 server_error, the error logged at ERROR
-	// and kept out of the body, so name the client in it. Any other error
+	// and kept out of the body, so name the client in it. One that wraps
+	// dpop.ErrReplayQuota is a client past its share of a replay cache, as
+	// exchange/clientauth returns: 429 temporarily_unavailable. Any other error
 	// refuses the client as not authenticated, ErrInvalidClient:
 	// invalid_client, 401 with a challenge in the scheme of its
 	// Authorization header, or 400 when it sent none (mTLS, a client
@@ -603,9 +605,10 @@ type IntrospectionConfig struct {
 	// RFC 7662 §2.1 requires, so the endpoint is no oracle for whoever holds
 	// a token. An error that is or wraps ErrUnauthorizedClient refuses one
 	// authenticated but not allowed to introspect: 400 unauthorized_client.
-	// One that is or wraps ErrServerError is answered 500 server_error, and
-	// any other error refuses it as ErrInvalidClient, both as the token
-	// endpoint answers them (HandlerConfig.Authenticate). Required.
+	// One that is or wraps ErrServerError is answered 500 server_error; one
+	// that wraps dpop.ErrReplayQuota, 429 temporarily_unavailable; and any
+	// other error refuses it as ErrInvalidClient, each as the token endpoint
+	// answers it (HandlerConfig.Authenticate). Required.
 	Authenticate func(r *http.Request) (Client, error)
 	// Audiences are the audiences of the tokens a client may learn about
 	// (RFC 7662 §4): a token whose aud names none of them is answered
@@ -1144,7 +1147,7 @@ New builds an Authenticator, refusing with limes.ErrInvalidConfig a config with 
 func (a *Authenticator) Authenticate(r *http.Request) (exchange.Client, error)
 ```
 
-Authenticate authenticates the client of r by the JWT in its client\_assertion form parameter (RFC 7523 §2.2), reading r.PostForm as the exchange's endpoints leave it, bounded. The assertion is refused unless: it is the only method the request uses, with no Authorization header; its typ is none, JWT or the explicit type; it is signed with an accepted algorithm by a key of the client its iss names; its iss and sub are that client\_id, and so is a client\_id parameter sent beside it; its aud is the issuer alone; it is unexpired and within MaxAge; and its jti is new. A refusal is exchange.ErrInvalidClient, which says nothing of the check that failed; the registry or the replay cache failing is exchange.ErrServerError.
+Authenticate authenticates the client of r by the JWT in its client\_assertion form parameter (RFC 7523 §2.2), reading r.PostForm as the exchange's endpoints leave it, bounded. The assertion is refused unless: it is the only method the request uses, with no Authorization header; its typ is none, JWT or the explicit type; it is signed with an accepted algorithm by a key of the client its iss names; its iss and sub are that client\_id, and so is a client\_id parameter sent beside it; its aud is the issuer alone; it is unexpired and within MaxAge; and its jti is new. A refusal is exchange.ErrInvalidClient, which says nothing of the check that failed; a client past its share of the replay cache, dpop.ErrReplayQuota; the registry or the replay cache failing, exchange.ErrServerError.
 
 <sub>[exchange/clientauth/clientauth.go](../../exchange/clientauth/clientauth.go)</sub>
 <a id="clientauth.Authenticator.SigningAlgorithms"></a>
@@ -1173,11 +1176,13 @@ type Config struct {
 	// error is the registry's failure, answered as the server's. Required.
 	Clients func(ctx context.Context, clientID string) (c RegisteredClient, found bool, err error)
 	// Replay refuses an assertion's jti seen before. It may be the cache a
-	// dpop.Verifier uses: an entry is the assertion's key thumbprint and
-	// jti, held for the client (Client.ID) until the assertion would be
-	// refused as stale, MaxAge and the skew at most. Its share per holder
-	// then counts the client's assertions and DPoP proofs together, so a
-	// client making more requests than the share in that time is refused.
+	// dpop.Verifier uses: an assertion's entries are kept apart from proofs',
+	// each client holding a share of its own for them. An entry lives until
+	// the assertion would be refused as stale, MaxAge and the skew at most,
+	// so a client's share must hold its peak requests over that time: the
+	// default dpop.DefaultReplayEntriesPerHolder over DefaultMaxAge is some
+	// three a second. A client past it is answered 429
+	// temporarily_unavailable (Authenticate wraps dpop.ErrReplayQuota).
 	// Required: without it a captured assertion is good until it expires.
 	Replay dpop.ReplayCache
 	// Algorithms are the JWS algorithms accepted. Empty: every asymmetric
