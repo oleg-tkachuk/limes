@@ -216,7 +216,7 @@ func TestVerifierReadsTheSession(t *testing.T) {
 	if got, err := v.VerifySubject(t.Context(), p.sign(t, TypeAccessToken, accessClaims())); err != nil || got.SessionID != "" {
 		t.Errorf("a token without a sid: %+v, %v; want no session", got, err)
 	}
-	for _, bad := range []any{"", 7} {
+	for _, bad := range []any{"", blankClaim, 7} {
 		if _, err := v.VerifySubject(t.Context(), p.sign(t, TypeAccessToken, with(accessClaims(), map[string]any{claimSessionID: bad}))); !errors.Is(err, exchange.ErrInvalidGrant) {
 			t.Errorf("sid %v: err = %v, want ErrInvalidGrant", bad, err)
 		}

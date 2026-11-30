@@ -270,13 +270,14 @@ func scopesOf(tok jwt.Token) ([]string, error) {
 	return strings.Fields(scope), nil
 }
 
-// sessionOf is the token's sid, "" for none.
+// sessionOf is the token's sid, "" for none; one that is not a string, or
+// is empty or white space alone, names no session and is refused.
 func sessionOf(tok jwt.Token) (string, error) {
 	if !tok.Has(claimSessionID) {
 		return "", nil
 	}
 	sid, err := jwt.Get[string](tok, claimSessionID)
-	if err != nil || sid == "" {
+	if err != nil || isBlank(sid) {
 		return "", fmt.Errorf("%w: %s is not a non-empty string", exchange.ErrInvalidGrant, claimSessionID)
 	}
 	return sid, nil
