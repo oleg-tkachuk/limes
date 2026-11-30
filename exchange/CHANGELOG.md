@@ -2,6 +2,13 @@
 
 Every release of the exchange module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.28.2](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.1...exchange%2Fv0.28.2) (2026-11-30)
+
+### Bug Fixes
+
+* **clientauth:** refuse a duplicate algorithm or an overflowing MaxAge ([bbbdbe4](https://github.com/oleg-tkachuk/limes/commit/bbbdbe47d4a173551435b226270a8596bf75f563))
+* **exchange:** compare token times to the instant, not jwx's global truncation ([4c7ead2](https://github.com/oleg-tkachuk/limes/commit/4c7ead2fcc6a7720c66c69409e702ac75d786ae9))
+
 ## [0.28.1](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.0...exchange%2Fv0.28.1) (2026-11-30)
 
 ### Bug Fixes
