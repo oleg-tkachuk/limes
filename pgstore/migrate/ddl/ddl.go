@@ -88,10 +88,25 @@ const stepSeparator = "\n;\n"
 // the catalog's int4 is left as it is, so a view a reader makes of it stops
 // nothing; a domain over int4 is rebound to it, which converts no value;
 // any other type is refused (pgschema.SQLStateVersionType) unread, since
-// reading or converting it runs its owner's casts. Every name is the
-// catalog's, in full: a tool runs it on its own session's path.
+// reading or converting it runs its owner's casts. Before any of that, a
+// schema or version table the role running it does not own, or a version
+// table carrying a policy, trigger or rule (pgschema.VersionTableOwn), is
+// refused (pgschema.SQLStateNotOwner): its owner's code would run as that
+// role on every version read or written, as it would after a Setup that
+// found the schema made by another role, or after ALTER SCHEMA ... OWNER TO
+// left the table to the former owner. Every name is the catalog's, in
+// full: a tool runs it on its own session's path.
 const sqlVersionGuard = `DO $limes_version$
 BEGIN
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+    WHERE c.oid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass
+      AND pg_catalog.pg_get_userbyid(n.nspowner) OPERATOR(pg_catalog.=) current_user
+      AND ` + pgschema.VersionTableOwn + `) THEN
+    RAISE EXCEPTION USING ERRCODE = '` + pgschema.SQLStateNotOwner + `',
+      MESSAGE = '` + schema + ` or ` + versionTable + ` is not owned by the role migrating, or the table carries a policy, trigger or rule',
+      HINT = '` + pgschema.NotOwnerRemedy + `';
+  END IF;
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
     WHERE a.attrelid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass
       AND a.attname OPERATOR(pg_catalog.=) '` + pgschema.VersionColumn + `'

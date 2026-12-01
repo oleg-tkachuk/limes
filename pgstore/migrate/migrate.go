@@ -144,7 +144,7 @@ func ownSchema(ctx context.Context, conn *pgx.Conn) error {
 		return fmt.Errorf("schema owner: %w", err)
 	}
 	if !owned {
-		return fmt.Errorf("%w: %s is owned by another role than the one migrating", ErrSchemaOwner, schema)
+		return fmt.Errorf("%w: %s is owned by another role than the one migrating; %s", ErrSchemaOwner, schema, pgschema.NotOwnerRemedy)
 	}
 	err := conn.QueryRow(ctx, sqlVersionTableOwn, versionTable).Scan(&owned)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -154,8 +154,8 @@ func ownSchema(ctx context.Context, conn *pgx.Conn) error {
 		return fmt.Errorf("version table owner: %w", err)
 	}
 	if !owned {
-		return fmt.Errorf("%w: %s is owned by another role than the one migrating, or carries a policy, trigger or rule; "+
-			"give it to the role migrating (ALTER TABLE ... OWNER TO, REASSIGN OWNED BY) and drop what it carries", ErrSchemaOwner, versionTable)
+		return fmt.Errorf("%w: %s is owned by another role than the one migrating, or carries a policy, trigger or rule; %s",
+			ErrSchemaOwner, versionTable, pgschema.NotOwnerRemedy)
 	}
 	return nil
 }
@@ -193,19 +193,9 @@ const (
  WHERE c.oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1::pg_catalog.text)::pg_catalog.oid`
 )
 
-// versionTableOwn is the condition, on the version table c, that reading
-// or writing it runs nothing of another role's: an ordinary table the
-// migrating role owns, with no row-level policy, trigger or rule, each of
-// which runs its code as the role that reads or writes the table, whoever
-// made it. A schema given to another role with ALTER SCHEMA ... OWNER TO
-// keeps its tables' owners, and whatever they put on them.
-const versionTableOwn = `pg_catalog.pg_get_userbyid(c.relowner) OPERATOR(pg_catalog.=) current_user
-   AND c.relkind OPERATOR(pg_catalog.=) '` + relkindTable + `'
-   AND NOT c.relrowsecurity
-   AND NOT EXISTS (SELECT FROM pg_catalog.pg_trigger g
-     WHERE g.tgrelid OPERATOR(pg_catalog.=) c.oid AND NOT g.tgisinternal)
-   AND NOT EXISTS (SELECT FROM pg_catalog.pg_rewrite r
-     WHERE r.ev_class OPERATOR(pg_catalog.=) c.oid)`
+// versionTableOwn is pgschema.VersionTableOwn, which the version guard
+// checks too.
+const versionTableOwn = pgschema.VersionTableOwn
 
 // A run that finds the lock held asks again after lockRetryFirst, the pause
 // doubling up to lockRetryMax: between asks it runs no statement, so it holds
@@ -215,14 +205,30 @@ const (
 	lockRetryMax   = time.Second
 )
 
-// relkindTable is pg_class.relkind of an ordinary table.
-const relkindTable = "r"
-
 // errVersionType is Run finding the version column of a type other than
 // the catalog's int4 or a domain over it, which it neither reads nor
 // converts: either would run that type's own code
 // (pgschema.SQLStateVersionType).
 var errVersionType = fmt.Errorf("%w: migrate: the version column is of a type other than pg_catalog.int4", limes.ErrInvalidConfig)
+
+// guardRefusal is err, from Setup or a step, as the error Run returns: the
+// version guard's refusals of the version column's type (errVersionType) and
+// of a schema or version table the role does not own (ErrSchemaOwner, which
+// a step's guard finds when either changed owner after ownSchema), and err
+// itself otherwise.
+func guardRefusal(err error) error {
+	pgErr := (*pgconn.PgError)(nil)
+	if !errors.As(err, &pgErr) {
+		return err
+	}
+	switch pgErr.Code {
+	case pgschema.SQLStateVersionType:
+		return errs.Errorf("%w: %w", errVersionType, err)
+	case pgschema.SQLStateNotOwner:
+		return errs.Errorf("%w: %w", ErrSchemaOwner, err)
+	}
+	return err
+}
 
 // unlockTimeout bounds releasing the lock after a run, which goes ahead when
 // the caller's context is done: a session that keeps it would hold every
@@ -258,10 +264,7 @@ func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step) (err error)
 		return err
 	}
 	if _, err := conn.Exec(ctx, ddl.Setup()); err != nil {
-		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == pgschema.SQLStateVersionType {
-			return errs.Errorf("%w: %w", errVersionType, err)
-		}
-		return fmt.Errorf("set up the version: %w", err)
+		return guardRefusal(fmt.Errorf("set up the version: %w", err))
 	}
 	var v int
 	if err := conn.QueryRow(ctx, sqlReadVersion).Scan(&v); err != nil {
@@ -272,7 +275,7 @@ func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step) (err error)
 	}
 	for _, s := range steps[v:] {
 		if err := applyStep(ctx, conn, s); err != nil {
-			return fmt.Errorf("%s: %w", s.Name, err)
+			return guardRefusal(fmt.Errorf("%s: %w", s.Name, err))
 		}
 	}
 	return nil
