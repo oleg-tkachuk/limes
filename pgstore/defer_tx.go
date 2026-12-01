@@ -46,10 +46,11 @@ type deferTx struct {
 	// ran on the transaction (markCallback): lent goes back to its pool
 	// only under it.
 	callbackRole *string
-	// sessionRole is the session's role as the transaction began, read
+	// sessionRole is the role the transaction had as it began, read
 	// before the consumer's Scope, which may set one for the transaction,
-	// on a transaction a DB of one's own began (lent nil): a callback's
-	// session role is set back to it before COMMIT (endCallback).
+	// on a transaction a DB of one's own began (lent nil): after a callback
+	// the session's role is set back to none and the transaction's to this
+	// before COMMIT (endCallback).
 	sessionRole *string
 	// discarded is lent closed rather than given back as it was: a
 	// callback left the session under another role than it found, or ended
