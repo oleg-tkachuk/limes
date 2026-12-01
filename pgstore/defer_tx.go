@@ -70,6 +70,12 @@ type deferTx struct {
 	// holds, and after the consumer's path is held back for its hook
 	// (asConsumer), so the hook's first statement is prepared under it.
 	heldFirst bool
+	// lostStatement is the call failing on a statement pgx had prepared on
+	// lent that the session no longer has: SQL of the consumer's — a
+	// callback's, a Scope's — deallocated it (isLostStatement). pgx's cache
+	// still names it, so every later call on lent would fail the same way;
+	// rollback prepares afresh instead (forgetStatements).
+	lostStatement bool
 	// roleAfterCommit is the session's role read after the COMMIT queued
 	// in the last batch, when a callback ran (queueCommit); nil until read.
 	roleAfterCommit *string
@@ -432,11 +438,21 @@ func (t *deferTx) rollback(ctx context.Context) error {
 	if t.lent.PgConn().TxStatus() != txStatusIdle {
 		err = t.Tx.Rollback(ctx)
 	}
-	if !t.keepsCallbackRole(ctx) {
+	if !t.keepsCallbackRole(ctx) || !t.forgetStatements(ctx) {
 		t.discarded = true
 		err = errors.Join(err, t.lent.Close(ctx))
 	}
 	return err
+}
+
+// forgetStatements drops every statement prepared on lent, pgx's caches
+// with them, when the call lost one (lostStatement), so the next call on
+// it prepares what it runs: true when lent can go back.
+func (t *deferTx) forgetStatements(ctx context.Context) bool {
+	if !t.lostStatement {
+		return true
+	}
+	return t.lent.DeallocateAll(ctx) == nil
 }
 
 // keepsCallbackRole reports whether the session's role, read once the

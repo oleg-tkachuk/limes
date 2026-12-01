@@ -167,10 +167,33 @@ func typeLookalikePool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// unqualifiedType is a cast to a type the grammar does not name itself —
-// text, uuid, timestamptz, bytea — without pg_catalog before it, which the
-// search path in force when the statement is prepared resolves.
-var unqualifiedType = regexp.MustCompile(`::(text|uuid|timestamptz|bytea)\b`)
+// castType is a cast's type name, and its schema when it names one.
+var castType = regexp.MustCompile(`::([A-Za-z_][A-Za-z0-9_]*)`)
+
+// catalogSchema is the schema a store cast names its type in.
+const catalogSchema = "pg_catalog"
+
+// grammarTypes are the types SQL's grammar names itself, as keywords it
+// maps to the catalog's, which no search path resolves.
+var grammarTypes = map[string]bool{
+	"bigint": true, "boolean": true, "int": true, "integer": true, "smallint": true,
+	"numeric": true, "decimal": true, "real": true, "float": true,
+	"interval": true, "timestamp": true, "time": true,
+	"char": true, "character": true, "varchar": true, "bit": true,
+}
+
+// unqualifiedType is the first cast in line to a type the grammar does not
+// name itself — text, uuid, oid, and any other — without pg_catalog before
+// it, which the search path in force when the statement is prepared
+// resolves; empty when there is none.
+func unqualifiedType(line string) string {
+	for _, m := range castType.FindAllStringSubmatch(line, -1) {
+		if name := strings.ToLower(m[1]); name != catalogSchema && !grammarTypes[name] {
+			return m[1]
+		}
+	}
+	return ""
+}
 
 // Store SQL names the types it casts to in full, so a statement prepared
 // before the pin holds — a consumer's DB, a change to how batches go out —
@@ -191,9 +214,30 @@ func TestStoreSQLNamesItsTypesInFull(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, line := range strings.Split(string(src), "\n") {
-			if unqualifiedType.MatchString(line) {
-				t.Errorf("%s:%d casts to a type the search path resolves: %s", name, i+1, strings.TrimSpace(line))
+			if typ := unqualifiedType(line); typ != "" {
+				t.Errorf("%s:%d casts to %s, which the search path resolves: %s", name, i+1, typ, strings.TrimSpace(line))
 			}
+		}
+	}
+}
+
+// unqualifiedType finds a cast to any type the grammar does not name, not
+// a listed few, and passes the grammar's own and the catalog's.
+func TestUnqualifiedTypeFindsEveryTypeTheGrammarDoesNotName(t *testing.T) {
+	for line, want := range map[string]string{
+		"x::oid":                "oid",
+		"x::text":               "text",
+		"x::jsonb":              "jsonb",
+		"x::regclass":           "regclass",
+		"x::bigint, y::oid":     "oid",
+		"x::pg_catalog.oid":     "",
+		"x::bigint":             "",
+		"x::BOOLEAN":            "",
+		"(x)::numeric + y::int": "",
+		"no cast here":          "",
+	} {
+		if got := unqualifiedType(line); got != want {
+			t.Errorf("unqualifiedType(%q) = %q, want %q", line, got, want)
 		}
 	}
 }

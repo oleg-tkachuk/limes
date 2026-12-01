@@ -605,9 +605,15 @@ func (c conn) runTx(ctx context.Context, writes bool, fn func(pgx.Tx) error) err
 		}
 		deferred.held = append(deferred.held, pinSearchPath())
 		deferred.heldFirst = true
-		return fn(deferred)
+		err = fn(deferred)
+		deferred.lostStatement = deferred.lent != nil && isLostStatement(err)
+		return err
 	}, commitErr)
-	if deferred != nil && deferred.discarded {
+	if deferred != nil && deferred.lostStatement {
+		c.log.WarnContext(ctx, "pgstore: a statement prepared on the call's connection was gone; its statements are prepared afresh",
+			slog.Bool(logKeyClosed, deferred.discarded))
+	}
+	if deferred != nil && deferred.discarded && !deferred.lostStatement {
 		reason := discardRole
 		if deferred.callbackEnded {
 			reason = discardEnded
@@ -617,6 +623,10 @@ func (c conn) runTx(ctx context.Context, writes bool, fn func(pgx.Tx) error) err
 	}
 	return reportFailure(ctx, c.log, err, writes)
 }
+
+// logKeyClosed is whether the call's connection was closed rather than
+// given back.
+const logKeyClosed = "closed"
 
 // Why a lent connection a callback ran on is closed rather than given back,
 // as runTx logs it.
