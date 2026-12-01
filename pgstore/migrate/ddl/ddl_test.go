@@ -65,8 +65,8 @@ func TestStepSQL(t *testing.T) {
 		prefix string
 		suffix string
 	}{
-		{in, readCommitted, "UPDATE " + versionTable + " SET version = 7;"},
-		{out, "SELECT 2", "UPDATE " + versionTable + " SET version = 8;"},
+		{in, readCommitted, sqlVersionCatalogType + "\nUPDATE " + versionTable + " SET version = 7;"},
+		{out, "SELECT 2", sqlVersionCatalogType + "\nUPDATE " + versionTable + " SET version = 8;"},
 	} {
 		sql := tc.step.SQL()
 		if !strings.HasPrefix(sql, tc.prefix) || !strings.HasSuffix(sql, tc.suffix) || !strings.Contains(sql, tc.step.Migration) {

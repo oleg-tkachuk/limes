@@ -164,3 +164,54 @@ func TestStepsResolveNoLookalike(t *testing.T) {
 	applySteps(t, conn, steps)
 	checkNothingBoundToLookalikes(t, conn)
 }
+
+// sqlBindVersionToLookalike gives the version column the look-alike int4,
+// as Setup did before it named the catalog's type on such a path, while the
+// look-alike's check still passes; sqlLookalikeInt4Refuses then makes every
+// value written to it fail.
+const (
+	sqlBindVersionToLookalike = `
+CREATE OR REPLACE FUNCTION ` + lookalikeSchema + `.refuse_int4(pg_catalog.int4) RETURNS boolean
+  LANGUAGE sql AS 'SELECT true';
+ALTER TABLE ` + versionTable + ` ALTER COLUMN version TYPE ` + lookalikeSchema + `.int4`
+	sqlLookalikeInt4Refuses = `
+CREATE OR REPLACE FUNCTION ` + lookalikeSchema + `.refuse_int4(pg_catalog.int4) RETURNS boolean
+  LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'look-alike int4'; END $$`
+)
+
+// A version column a look-alike int4 was bound to before this release
+// runs no check of it on the way up: each step rebinds the column to the
+// catalog's type before it writes the version, through Run and through a
+// tool alike, from a schema that has steps left before the one that once
+// alone did.
+func TestAVersionColumnBoundToALookalikeRunsNoCheckOnTheWayUp(t *testing.T) {
+	for name, upgrade := range map[string]func(*testing.T, *pgx.Conn, []Step) error{
+		"Run": func(t *testing.T, conn *pgx.Conn, _ []Step) error { return Run(t.Context(), conn, Options{}) },
+		"a tool": func(t *testing.T, conn *pgx.Conn, rest []Step) error {
+			applySteps(t, conn, rest)
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn := lookalikeDatabase(t)
+			ctx := t.Context()
+			steps, err := Steps()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Exec(ctx, Setup()); err != nil {
+				t.Fatal(err)
+			}
+			applySteps(t, conn, steps[:halfway])
+			for _, stmt := range []string{sqlBindVersionToLookalike, sqlLookalikeInt4Refuses} {
+				if _, err := conn.Exec(ctx, stmt); err != nil {
+					t.Fatalf("bind the version column to the look-alike: %v", err)
+				}
+			}
+			if err := upgrade(t, conn, steps[halfway:]); err != nil {
+				t.Fatalf("upgrade past a version column bound to a look-alike: %v", err)
+			}
+			checkNothingBoundToLookalikes(t, conn)
+		})
+	}
+}

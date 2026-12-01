@@ -81,10 +81,19 @@ var stepPrelude = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;\nSELECT pg_ca
 // whether or not the migration ends it itself.
 const stepSeparator = "\n;\n"
 
-// record is the statement that records the step's version, so
-// pgstore.CheckSchema reads it and pgstore/migrate carries on from it.
+// sqlVersionCatalogType gives the version column the catalog's type, named
+// in full: a column an earlier Setup bound, on a tool's path, to a type a role
+// created there would otherwise check every version written to it as the
+// role writing it. On a column of that type already it changes and rewrites
+// nothing.
+const sqlVersionCatalogType = "ALTER TABLE " + versionTable + " ALTER COLUMN version TYPE pg_catalog.int4;"
+
+// record is the statements that record the step's version, so
+// pgstore.CheckSchema reads it and pgstore/migrate carries on from it: the
+// column's type rebound first (sqlVersionCatalogType), so no step writes it
+// through a type another role created.
 func (s Step) record() string {
-	return fmt.Sprintf("UPDATE %s SET version = %d;", versionTable, s.Version)
+	return sqlVersionCatalogType + "\n" + fmt.Sprintf("UPDATE %s SET version = %d;", versionTable, s.Version)
 }
 
 // SQL is what a tool applies for a transactional step: the prelude, the
