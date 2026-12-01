@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/meter"
 )
@@ -113,29 +115,51 @@ func TestACallbackLeavingAFailedTransactionAfterItsCommitIsOutcomeUnknown(t *tes
 // whether it returns an error or nil: the check of whose transaction it is
 // runs past the caller's cancellation on either route.
 func TestACallbackCommittingThenCancelledIsOutcomeUnknown(t *testing.T) {
-	for _, returned := range []string{returnsItsError, returnsNil} {
-		for _, c := range callbackCalls {
-			t.Run(returned+"/"+c.name, func(t *testing.T) {
-				f := newTenantFixture(t)
-				ctx, cancel := context.WithCancel(WithTenant(t.Context(), f.mine))
-				defer cancel()
-				runs := 0
-				err := c.run(t, f, ctx, func(ctx context.Context) error {
-					runs++
-					tx, _ := TxFrom(ctx)
-					if _, err := tx.Exec(ctx, `COMMIT; BEGIN`); err != nil {
-						return err
-					}
-					cancel()
-					if returned == returnsNil {
-						return nil
-					}
-					return errConsumer
+	for _, d := range cancelDBs {
+		for _, returned := range []string{returnsItsError, returnsNil} {
+			for _, c := range callbackCalls {
+				t.Run(d.name+"/"+returned+"/"+c.name, func(t *testing.T) {
+					f := fixtureOn(t, newTenantFixture(t), d.of(t, app))
+					ctx, cancel := context.WithCancel(WithTenant(t.Context(), f.mine))
+					defer cancel()
+					runs := 0
+					err := c.run(t, f, ctx, func(ctx context.Context) error {
+						runs++
+						tx, _ := TxFrom(ctx)
+						if _, err := tx.Exec(ctx, `COMMIT; BEGIN`); err != nil {
+							return err
+						}
+						cancel()
+						if returned == returnsNil {
+							return nil
+						}
+						return errConsumer
+					})
+					checkOutcomeUnknown(t, c.name, err, runs)
 				})
-				checkOutcomeUnknown(t, c.name, err, runs)
-			})
+			}
 		}
 	}
+}
+
+// cancelDBs are the ways to a transaction the cancellation cases run on: a
+// lent connection, and a transaction a DB of one's own begins.
+var cancelDBs = []pinDB{
+	{"a pool", func(_ *testing.T, pool *pgxpool.Pool) DB { return pool }},
+	{"a separate transaction", func(_ *testing.T, pool *pgxpool.Pool) DB { return beginOnly{pool} }},
+}
+
+// fixtureOn is f with its stores over db.
+func fixtureOn(t *testing.T, f tenantFixture, db DB) tenantFixture {
+	t.Helper()
+	var err error
+	if f.records, err = NewStore(Config{DB: db, Now: f.clock.Now}); err != nil {
+		t.Fatal(err)
+	}
+	if f.usage, err = NewUsageStore(Config{DB: db, Now: f.clock.Now}); err != nil {
+		t.Fatal(err)
+	}
+	return f
 }
 
 // A callback that ends nothing and returns nil after its caller gave up
@@ -181,6 +205,44 @@ func TestACallbackFailingInTheCallsOwnTransactionCountsNothing(t *testing.T) {
 			if u, err := f.usage.GetUsage(ctx, f.child.ID); err == nil && u.SpentAmount != 0 {
 				t.Errorf("a charge whose callback failed in its transaction spent %v", u.SpentAmount)
 			}
+		})
+	}
+}
+
+// sqlReadMark is what the store set on the call's transaction — its mark
+// and the role the callback found — as a callback could read it, and
+// sqlForgeMark sets $1 and $2 as those in the transaction the callback is in.
+const (
+	sqlReadMark = `SELECT coalesce(pg_catalog.current_setting('limes.charging', true), ''),
+       coalesce(pg_catalog.current_setting('limes.callback_role', true), '')`
+	sqlForgeMark = `SELECT pg_catalog.set_config('limes.charging', $1, true),
+       pg_catalog.set_config('limes.callback_role', $2, true)`
+)
+
+// A callback that rolls the call's transaction back, begins another and
+// sets in it what the store marked the call's with, then returns nil, has
+// the call fail as outcome unknown: the call's transaction is known by its
+// id, which no SQL of the callback's sets, not by a setting it can.
+func TestACallbackForgingTheMarkIsOutcomeUnknown(t *testing.T) {
+	for _, c := range callbackCalls {
+		t.Run(c.name, func(t *testing.T) {
+			f := newTenantFixture(t)
+			ctx := WithTenant(t.Context(), f.mine)
+			runs := 0
+			err := c.run(t, f, ctx, func(ctx context.Context) error {
+				runs++
+				tx, _ := TxFrom(ctx)
+				var mark, role string
+				if err := tx.QueryRow(ctx, sqlReadMark).Scan(&mark, &role); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `ROLLBACK; BEGIN`); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, sqlForgeMark, mark, role)
+				return err
+			})
+			checkOutcomeUnknown(t, c.name, err, runs)
 		})
 	}
 }

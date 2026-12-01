@@ -203,12 +203,10 @@ func (p priorRefund) answer(req meter.RefundRequest, receipt meter.RefundReceipt
 }
 
 // refundKeyConflict is err, the error of a write that recorded a keyed
-// refund, as ErrRefundConflict when the refund's id is another tenant's:
-// a violation of limes.refunds' own key, never one of the same name on a
-// table of the consumer's that onRefunded writes, and never an outcome
-// already unknown, which says more than a conflict that changed nothing.
+// refund, as ErrRefundConflict when the refund's id is another tenant's: a
+// violation of limes.refunds' own key (keyViolated).
 func refundKeyConflict(err error, id uuid.UUID) error {
-	if errors.Is(err, meter.ErrOutcomeUnknown) || !keyViolated(err, refundKey) {
+	if !keyViolated(err, refundKey) {
 		return err
 	}
 	return fmt.Errorf("%w: %s", meter.ErrRefundConflict, id)
@@ -260,7 +258,7 @@ func (s *UsageStore) refund(ctx context.Context, tx pgx.Tx, c *counters, e ledge
 		}
 	}
 	refunded := heldStmt{sql: sqlRefunded, args: []any{e.ID, int64(amount)}}
-	return c.writeThenCall(ctx, tx, s.clock(), refundTenant, true, e.ID.String(), call, append([]heldStmt{refunded}, then...))
+	return c.writeThenCall(ctx, tx, s.clock(), refundTenant, true, call, append([]heldStmt{refunded}, then...))
 }
 
 const sqlRefunded = `UPDATE limes.charges SET refunded = refunded + $2 WHERE id = $1`

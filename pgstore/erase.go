@@ -199,7 +199,7 @@ func (s *Store) EraseTenant(ctx context.Context, req limes.EraseTenantRequest, o
 		if onErased == nil {
 			return nil
 		}
-		mark := &callMark{id: req.TenantID.String()}
+		mark := &callMark{}
 		if err := sendWrites(ctx, tx, []heldStmt{markCallback(tx, mark), restoreSearchPath()}, false); err != nil {
 			return err
 		}
@@ -210,9 +210,9 @@ func (s *Store) EraseTenant(ctx context.Context, req limes.EraseTenantRequest, o
 			return onErased(callbackCtx, Erased{Tx: lent, Result: out})
 		}()
 		if err != nil {
-			return callbackFailure(ctx, tx, mark, err)
+			return endedByCallback(tx, callbackFailure(ctx, tx, mark, err))
 		}
-		return endCallback(ctx, tx, mark, false)
+		return endedByCallback(tx, endCallback(ctx, tx, mark, false))
 	})
 	return out, err
 }

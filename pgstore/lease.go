@@ -692,7 +692,7 @@ func (s *UsageStore) refundLeased(ctx context.Context, tx pgx.Tx, c *counters, e
 	only.usage[h.id] = h
 	refunded := heldStmt{sql: sqlRefunded, args: []any{e.ID, int64(amount)}}
 	back := heldStmt{sql: sqlLeaseSpent, args: []any{h.id, -int64(amount), h.lease.id}}
-	return true, only.writeThenCall(ctx, tx, s.clock(), false, true, e.ID.String(), call, append([]heldStmt{refunded, back}, then...))
+	return true, only.writeThenCall(ctx, tx, s.clock(), false, true, call, append([]heldStmt{refunded, back}, then...))
 }
 
 // forgetLeaseAncestors drops ids, whose counters went, from every lease's

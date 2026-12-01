@@ -47,8 +47,15 @@ type deferTx struct {
 	// only under it.
 	callbackRole *string
 	// discarded is lent closed rather than given back as it was: a
-	// callback left the session under another role than it found.
+	// callback left the session under another role than it found, or ended
+	// the transaction with SQL of its own (callbackEnded).
 	discarded bool
+	// callbackEnded is a callback that ended the call's transaction with SQL
+	// of its own, its outcome unknown (endedByCallback): what it set for the
+	// session outside a transaction — a timeout, a search path, a setting
+	// the policies read — no ROLLBACK undoes, so lent is closed, not given
+	// back.
+	callbackEnded bool
 	// consumerFirst is the consumer's hook running (asConsumer) with the
 	// consumer's search path held back: its first statement goes in a
 	// batch after the held statements, not with them, since pgx prepares
@@ -412,6 +419,9 @@ func (t *deferTx) rollback(ctx context.Context) error {
 // before a COMMIT of its own, does not, and would serve the next call on
 // the connection. A role that cannot be read is not the one.
 func (t *deferTx) keepsCallbackRole(ctx context.Context) bool {
+	if t.callbackEnded {
+		return false
+	}
 	if t.callbackRole == nil {
 		return true
 	}
@@ -426,6 +436,9 @@ func (t *deferTx) keepsCallbackRole(ctx context.Context) bool {
 // batch, from the role read after it there: true when no callback ran, and
 // false when the role went unread.
 func (t *deferTx) keptRoleAfterCommit() bool {
+	if t.callbackEnded {
+		return false
+	}
 	if t.callbackRole == nil {
 		return true
 	}
