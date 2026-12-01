@@ -1554,7 +1554,12 @@ stands in for the catalog's in a migration.
   another. `migrate.Options.RuntimeRoles` grants the serving roles the
   schema, its tables (those of later versions too), its functions — which
   no other role may call — and only reads of the version table. Run it
-  before any migration of yours that refers to its tables.
+  before any migration of yours that refers to its tables. To change the
+  migrating role, give it the schema's tables as well as the schema
+  (`REASSIGN OWNED BY old TO new`): `ALTER SCHEMA ... OWNER TO` leaves
+  each table with its old owner, and `migrate.Run` refuses, with
+  `ErrSchemaOwner`, a version table it does not own or one that carries a
+  policy, trigger or rule, whose code would run as the role migrating.
 - The policies bind the owner too (`FORCE ROW LEVEL SECURITY`), and
   `migrate.Run` scopes each migration to every tenant. But the owner may
   turn them off, and a superuser or a `BYPASSRLS` role is never bound, so

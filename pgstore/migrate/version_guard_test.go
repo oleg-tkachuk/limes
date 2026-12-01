@@ -339,3 +339,98 @@ func TestStepsRunAStatementAtATimeOverTheExtendedProtocol(t *testing.T) {
 		t.Errorf("version = %d (read %v), want %d", v, ok, len(steps))
 	}
 }
+
+// The roles of a hand-over of the store's schema: formerRole migrated it
+// first and keeps its tables, newRole is given the schema with ALTER
+// SCHEMA ... OWNER TO and migrates after.
+const (
+	formerRole = "limes_former_migrator"
+	newRole    = "limes_new_migrator"
+)
+
+// sqlArmVersionTable is what formerRole leaves on the version table it
+// still owns: a row-level policy and a trigger, each logging the role it
+// runs as to plantLog, and the table open to every role.
+var sqlArmVersionTable = []string{
+	`CREATE FUNCTION public.former_logs() RETURNS boolean LANGUAGE plpgsql AS
+  $$ BEGIN INSERT INTO ` + plantLog + ` VALUES (current_user); RETURN true; END $$`,
+	`CREATE FUNCTION public.former_trigger() RETURNS trigger LANGUAGE plpgsql AS
+  $$ BEGIN INSERT INTO ` + plantLog + ` VALUES (current_user); RETURN NEW; END $$`,
+	`ALTER TABLE ` + versionTable + ` ENABLE ROW LEVEL SECURITY`,
+	`CREATE POLICY former_policy ON ` + versionTable + ` USING (public.former_logs())`,
+	`CREATE TRIGGER former_trigger BEFORE INSERT OR UPDATE ON ` + versionTable + ` FOR EACH ROW EXECUTE FUNCTION public.former_trigger()`,
+	`GRANT SELECT, INSERT, UPDATE ON ` + versionTable + ` TO PUBLIC`,
+}
+
+// handOver builds the store as formerRole, arms the version table, and
+// gives the schema to newRole, as an operator changing the migrating role
+// does; behind leaves one step to apply. It returns the database's owner
+// connection, set to newRole.
+func handOver(t *testing.T, behind bool) *pgx.Conn {
+	t.Helper()
+	conn := planterDatabase(t)
+	ctx := t.Context()
+	for _, r := range []string{formerRole, newRole} {
+		role := pgx.Identifier{r}.Sanitize()
+		t.Cleanup(func() {
+			_, _ = conn.Exec(context.Background(), "RESET ROLE")
+			_, _ = conn.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
+			_, _ = conn.Exec(context.Background(), "DROP OWNED BY "+role)
+			_, _ = owner.Exec(context.Background(), "DROP ROLE IF EXISTS "+role)
+		})
+		for _, stmt := range []string{"DROP ROLE IF EXISTS " + role, "CREATE ROLE " + role + " NOSUPERUSER NOBYPASSRLS", "GRANT CREATE ON DATABASE " + freshDatabase + " TO " + role, "GRANT CREATE ON SCHEMA public TO " + role} {
+			if _, err := conn.Exec(ctx, stmt); err != nil {
+				t.Fatalf("%s: %v", stmt, err)
+			}
+		}
+	}
+	if _, err := conn.Exec(ctx, "SET ROLE "+formerRole); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(ctx, conn, Options{}); err != nil {
+		t.Fatalf("Run as the former migrating role: %v", err)
+	}
+	for _, stmt := range sqlArmVersionTable {
+		if _, err := conn.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	if behind {
+		if _, err := conn.Exec(ctx, "UPDATE "+versionTable+" SET version = version - 1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, stmt := range []string{"RESET ROLE", "TRUNCATE " + plantLog, "ALTER SCHEMA " + schema + " OWNER TO " + newRole, "SET ROLE " + newRole} {
+		if _, err := conn.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	return conn
+}
+
+// A role that owns the version table inside the migrating role's schema —
+// the former migrating role, after the schema alone was handed over — runs
+// nothing as the migrating role: Run reads and writes no version table it
+// does not own, or that carries a policy or a trigger, and refuses it.
+func TestRunRunsNothingOfTheVersionTablesFormerOwner(t *testing.T) {
+	for name, behind := range map[string]bool{"at the last version": false, "a step behind": true} {
+		t.Run(name, func(t *testing.T) {
+			conn := handOver(t, behind)
+			ctx := t.Context()
+			err := Run(ctx, conn, Options{})
+			if !errors.Is(err, ErrSchemaOwner) {
+				t.Errorf("Run as the new owner of the schema = %v, want ErrSchemaOwner", err)
+			}
+			if _, rerr := conn.Exec(ctx, "RESET ROLE"); rerr != nil {
+				t.Fatal(rerr)
+			}
+			var ran int
+			if err := conn.QueryRow(ctx, sqlPlantLogged).Scan(&ran); err != nil {
+				t.Fatal(err)
+			}
+			if ran != 0 {
+				t.Errorf("the former owner's policy or trigger ran %d times as the migrating role", ran)
+			}
+		})
+	}
+}

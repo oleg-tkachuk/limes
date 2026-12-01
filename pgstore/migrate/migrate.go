@@ -47,9 +47,13 @@ type Options struct {
 // Run brings the store's schema up to the one this version of the package
 // queries, running each migration not yet applied in order, then grants the
 // runtime roles opts names. It refuses a nil conn with limes.ErrInvalidRequest,
-// and a schema of its name owned by another role with ErrSchemaOwner. Run it
-// before the stores serve, as the role that owns the schema, and before any migration of the consumer's that refers to
-// its tables.
+// and a schema of its name owned by another role with ErrSchemaOwner, as it
+// does a version table another role owns, or one that carries a policy,
+// trigger or rule: their code would run as the role migrating. Run it
+// before the stores serve, as the role that owns the schema and its tables,
+// and before any migration of the consumer's that refers to its tables. ALTER
+// SCHEMA ... OWNER TO leaves each table with its old owner; REASSIGN OWNED BY
+// gives the new role both.
 //
 // It holds a session advisory lock while it migrates, so replicas starting
 // together migrate once, and creates nothing before it holds it. The lock is
@@ -129,7 +133,8 @@ func runPinned(ctx context.Context, conn *pgx.Conn, opts Options) error {
 // so it comes first under the lock; and refuses one of its name made
 // earlier by another role, which is that role's to change: it could drop or
 // replace the tables and policies Run puts in it, or put a view in place of
-// the version table that Run reads.
+// the version table that Run reads. It refuses a version table that is not
+// the role's own (versionTableOwn) for the same reason.
 func ownSchema(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS "+pgx.Identifier{schema}.Sanitize()); err != nil {
 		return fmt.Errorf("create schema: %w", err)
@@ -140,6 +145,17 @@ func ownSchema(ctx context.Context, conn *pgx.Conn) error {
 	}
 	if !owned {
 		return fmt.Errorf("%w: %s is owned by another role than the one migrating", ErrSchemaOwner, schema)
+	}
+	err := conn.QueryRow(ctx, sqlVersionTableOwn, versionTable).Scan(&owned)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("version table owner: %w", err)
+	}
+	if !owned {
+		return fmt.Errorf("%w: %s is owned by another role than the one migrating, or carries a policy, trigger or rule; "+
+			"give it to the role migrating (ALTER TABLE ... OWNER TO, REASSIGN OWNED BY) and drop what it carries", ErrSchemaOwner, versionTable)
 	}
 	return nil
 }
@@ -155,20 +171,41 @@ const (
 	sqlUnlock      = `SELECT pg_catalog.pg_advisory_unlock($1::pg_catalog.int8)`
 	sqlReadVersion = `SELECT version::pg_catalog.int4 FROM ` + versionTable
 	// sqlVersionReadable is whether the version can be read before the
-	// lock without running anything of another role's: a table of the
-	// migrating role's own schema, its column of the catalog's int4. A view
-	// in its place, a schema another role made, or a column of any other
-	// type, a domain's included, waits for the lock and the version guard.
+	// lock without running anything of another role's: the migrating
+	// role's own table (versionTableOwn) in its own schema, its column of
+	// the catalog's int4. A view in its place, a schema or a table another
+	// role owns, or a column of any other type, a domain's included, waits
+	// for the lock, which refuses the first two (ownSchema), and the version
+	// guard.
 	sqlVersionReadable = `SELECT EXISTS (SELECT FROM pg_catalog.pg_namespace n
   JOIN pg_catalog.pg_class c ON c.relnamespace OPERATOR(pg_catalog.=) n.oid
   JOIN pg_catalog.pg_attribute a ON a.attrelid OPERATOR(pg_catalog.=) c.oid
  WHERE n.nspname OPERATOR(pg_catalog.=) $1::pg_catalog.name
    AND pg_catalog.pg_get_userbyid(n.nspowner) OPERATOR(pg_catalog.=) current_user
    AND c.relname OPERATOR(pg_catalog.=) $2::pg_catalog.name
-   AND c.relkind OPERATOR(pg_catalog.=) '` + relkindTable + `'
+   AND ` + versionTableOwn + `
    AND a.attname OPERATOR(pg_catalog.=) $3::pg_catalog.name
    AND a.atttypid OPERATOR(pg_catalog.=) 'pg_catalog.int4'::pg_catalog.regtype)`
+	// sqlVersionTableOwn is whether the version table named $1, when there
+	// is one, is the migrating role's own (versionTableOwn); no row when
+	// there is none yet.
+	sqlVersionTableOwn = `SELECT ` + versionTableOwn + ` FROM pg_catalog.pg_class c
+ WHERE c.oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1::pg_catalog.text)::pg_catalog.oid`
 )
+
+// versionTableOwn is the condition, on the version table c, that reading
+// or writing it runs nothing of another role's: an ordinary table the
+// migrating role owns, with no row-level policy, trigger or rule, each of
+// which runs its code as the role that reads or writes the table, whoever
+// made it. A schema given to another role with ALTER SCHEMA ... OWNER TO
+// keeps its tables' owners, and whatever they put on them.
+const versionTableOwn = `pg_catalog.pg_get_userbyid(c.relowner) OPERATOR(pg_catalog.=) current_user
+   AND c.relkind OPERATOR(pg_catalog.=) '` + relkindTable + `'
+   AND NOT c.relrowsecurity
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_trigger g
+     WHERE g.tgrelid OPERATOR(pg_catalog.=) c.oid AND NOT g.tgisinternal)
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_rewrite r
+     WHERE r.ev_class OPERATOR(pg_catalog.=) c.oid)`
 
 // A run that finds the lock held asks again after lockRetryFirst, the pause
 // doubling up to lockRetryMax: between asks it runs no statement, so it holds
