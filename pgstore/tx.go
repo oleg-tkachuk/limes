@@ -432,7 +432,7 @@ func (d deadlockOutside) Unwrap() error { return d.err }
 // aborted another transaction, not this one. Neither is run again; a
 // failure in the call's own transaction, which committed nothing, is.
 func callbackFailure(ctx context.Context, tx pgx.Tx, m *callMark, err error) error {
-	switch tx.Conn().PgConn().TxStatus() {
+	switch txStatus(tx) {
 	case txStatusIdle:
 		return errs.Errorf("%w: %w: the callback ended it: %w", meter.ErrOutcomeUnknown, ErrChargeTransaction, deadlockOutside{err})
 	case txStatusInTransaction:
@@ -515,7 +515,7 @@ func mayHaveCommitted(ctx context.Context, tx pgx.Tx, m *callMark) bool {
 // caller's cancellation kept from being sent checked nothing, so the mark
 // is read again past the cancellation (stillMarked).
 func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
-	switch status := tx.Conn().PgConn().TxStatus(); status {
+	switch status := txStatus(tx); status {
 	case txStatusInTransaction:
 	case txStatusIdle:
 		return errs.Errorf("%w: %w: the callback ended it", meter.ErrOutcomeUnknown, ErrChargeTransaction)
@@ -573,6 +573,17 @@ func stillMarkedOnConn(ctx context.Context, tx pgx.Tx, mark string) (marked, kno
 		return false, false
 	}
 	return stillMarked(ctx, conn, mark)
+}
+
+// txStatus is the status of the connection tx is open on, as PostgreSQL
+// last reported it; open (txStatusInTransaction) for a transaction that
+// names no connection, a DB's own, whose checks then run through tx itself.
+func txStatus(tx pgx.Tx) byte {
+	conn := tx.Conn()
+	if conn == nil {
+		return txStatusInTransaction
+	}
+	return conn.PgConn().TxStatus()
 }
 
 // sentNothing reports whether err is a batch the database never received:
