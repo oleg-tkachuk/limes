@@ -601,6 +601,7 @@ func (c conn) runTx(ctx context.Context, writes bool, fn func(pgx.Tx) error) err
 			return errScope(err)
 		}
 		deferred.held = append(deferred.held, pinSearchPath())
+		deferred.heldFirst = true
 		return fn(deferred)
 	}, commitErr)
 	if deferred != nil && deferred.discarded {

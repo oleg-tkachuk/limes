@@ -498,7 +498,7 @@ SELECT c.capability FROM limes.capabilities c
 WHERE c.tenant_id = $1 AND c.principal_type = $2 AND c.subject = $3
   AND ($4 OR c.expires_at > $5)
   AND ($6 OR NOT EXISTS (SELECT 1 FROM limes.revocations r WHERE r.capability_id = c.id))
-  AND ($7::uuid IS NULL OR c.id > $7)
+  AND ($7::pg_catalog.uuid IS NULL OR c.id > $7)
 ORDER BY c.id
 LIMIT $8`
 

@@ -91,28 +91,28 @@ func truncOf(b meter.ChargeBucket) (string, bool, error) {
 const sqlSumCharges = `
 WITH sums AS (
     SELECT
-        CASE WHEN $8::text IS NULL THEN to_timestamp(0) ELSE date_trunc($8::text, at, 'UTC') END AS bucket,
+        CASE WHEN $8::pg_catalog.text IS NULL THEN to_timestamp(0) ELSE date_trunc($8::pg_catalog.text, at, 'UTC') END AS bucket,
         unit_code,
-        CASE WHEN $9::boolean THEN tenant_id ELSE '00000000-0000-0000-0000-000000000000'::uuid END AS tenant_id,
+        CASE WHEN $9::boolean THEN tenant_id ELSE '00000000-0000-0000-0000-000000000000'::pg_catalog.uuid END AS tenant_id,
         CASE WHEN $10::boolean THEN op ELSE '' END AS op,
         CASE WHEN $11::boolean THEN actor ELSE '' END AS actor,
-        CASE WHEN $12::boolean THEN capability_id ELSE '00000000-0000-0000-0000-000000000000'::uuid END AS capability_id,
+        CASE WHEN $12::boolean THEN capability_id ELSE '00000000-0000-0000-0000-000000000000'::pg_catalog.uuid END AS capability_id,
         sum(amount) AS charged,
         sum(refunded) AS refunded,
         count(*) AS charges
     FROM limes.charges
-    WHERE ($1::uuid IS NULL OR tenant_id = $1) AND at >= $2 AND at < $3
-      AND (cardinality($4::uuid[]) = 0 OR tenant_id = ANY ($4::uuid[]))
-      AND (cardinality($5::text[]) = 0 OR op = ANY ($5::text[]))
-      AND (cardinality($6::text[]) = 0 OR actor = ANY ($6::text[]))
-      AND (cardinality($7::uuid[]) = 0 OR capability_id = ANY ($7::uuid[]))
+    WHERE ($1::pg_catalog.uuid IS NULL OR tenant_id = $1) AND at >= $2 AND at < $3
+      AND (cardinality($4::pg_catalog.uuid[]) = 0 OR tenant_id = ANY ($4::pg_catalog.uuid[]))
+      AND (cardinality($5::pg_catalog.text[]) = 0 OR op = ANY ($5::pg_catalog.text[]))
+      AND (cardinality($6::pg_catalog.text[]) = 0 OR actor = ANY ($6::pg_catalog.text[]))
+      AND (cardinality($7::pg_catalog.uuid[]) = 0 OR capability_id = ANY ($7::pg_catalog.uuid[]))
     GROUP BY 1, 2, 3, 4, 5, 6
 )
-SELECT bucket, unit_code, tenant_id, op, actor, capability_id, charged::text AS charged_text, refunded::text AS refunded_text, charges
+SELECT bucket, unit_code, tenant_id, op, actor, capability_id, charged::pg_catalog.text AS charged_text, refunded::pg_catalog.text AS refunded_text, charges
 FROM sums
 WHERE NOT $13::boolean
    OR (bucket, -charged, unit_code COLLATE "C", tenant_id, op COLLATE "C", actor COLLATE "C", capability_id)
-    > ($14::timestamptz, -($15::numeric), $16::text COLLATE "C", $17::uuid, $18::text COLLATE "C", $19::text COLLATE "C", $20::uuid)
+    > ($14::pg_catalog.timestamptz, -($15::numeric), $16::pg_catalog.text COLLATE "C", $17::pg_catalog.uuid, $18::pg_catalog.text COLLATE "C", $19::pg_catalog.text COLLATE "C", $20::pg_catalog.uuid)
 ORDER BY sums.bucket, sums.charged DESC, sums.unit_code COLLATE "C", sums.tenant_id, sums.op COLLATE "C", sums.actor COLLATE "C", sums.capability_id
 LIMIT $21`
 

@@ -2,7 +2,6 @@ package pgstore
 
 import (
 	"context"
-	"errors"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -20,8 +19,14 @@ import (
 // then holds nothing a store statement calls: neither a same-named
 // operator or function listed before pg_catalog nor a more exact overload
 // of a polymorphic one (unnest(uuid[]) over unnest(anyarray)) listed after.
-// Statements that run where the pin may not hold — after a callback, or
-// outside a store transaction — name the catalog's in full instead.
+// The pin runs in a round trip of its own, before any store statement is
+// prepared (deferTx.heldFirst): pgx prepares every new statement of a batch
+// before it executes any, and PostgreSQL fixes a prepared statement's
+// parameter types when it parses it, so a statement batched with the pin
+// would take its types — a domain named text or uuid — from the path the
+// pin replaces. Store SQL names its types in full besides. Statements
+// that run where the pin may not hold — after a callback, or outside a store
+// transaction — name the catalog's in full instead.
 
 // settingSearchPath is the run-time parameter the search path is.
 const settingSearchPath = pgschema.SettingSearchPath
@@ -62,33 +67,30 @@ func restoreSearchPath() heldStmt {
 // asConsumer runs hook, the consumer's code, on tx under the consumer's
 // search path, and pins the store's again after it. The path is given back
 // in a batch of its own before the hook's first statement, which is then
-// prepared under it (deferTx.consumerFirst); a hook that sends nothing
-// costs nothing, both going with the store's next batch.
+// prepared under it, and the pin again in one of its own before the store's
+// next statement (deferTx.heldFirst). A hook that sends nothing costs
+// nothing: the restore and the pin go out with what else is held.
 func asConsumer(tx pgx.Tx, hook func() error) error {
 	d, ok := tx.(*deferTx)
 	if !ok {
 		return hook()
 	}
 	d.held = append(d.held, restoreSearchPath())
-	d.consumerFirst = true
+	d.heldFirst = true
 	err := hook()
-	d.consumerFirst = false
 	d.held = append(d.held, pinSearchPath())
+	d.heldFirst = true
 	return err
 }
 
-// execPinned sends sql after sqlPinSearchPath, in one batch, as the first
-// statement of tx, a transaction the store begins outside conn.runTx: it
-// and every statement after it resolve the catalog's names whatever the
-// session's path.
+// execPinned runs sqlPinSearchPath, then sql, as the first statements of
+// tx, a transaction the store begins outside conn.runTx, each in a round trip
+// of its own: sql is prepared only once the pin holds, so it and every
+// statement after it resolve the catalog's names whatever the session's
+// path.
 func execPinned(ctx context.Context, tx pgx.Tx, sql string, args ...any) (pgconn.CommandTag, error) {
-	b := &pgx.Batch{}
-	b.Queue(sqlPinSearchPath, pinnedSearchPath)
-	b.Queue(sql, args...)
-	br := tx.SendBatch(ctx, b)
-	if _, err := br.Exec(); err != nil {
-		return pgconn.CommandTag{}, errors.Join(err, br.Close())
+	if _, err := tx.Exec(ctx, sqlPinSearchPath, pinnedSearchPath); err != nil {
+		return pgconn.CommandTag{}, err
 	}
-	tag, err := br.Exec()
-	return tag, errors.Join(err, br.Close())
+	return tx.Exec(ctx, sql, args...)
 }

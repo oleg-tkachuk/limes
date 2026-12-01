@@ -386,7 +386,7 @@ func (b budgetRow) budget() meter.TenantBudget {
 const (
 	sqlCreateUsage = `
 INSERT INTO limes.usage (capability_id, tenant_id)
-SELECT id, $2 FROM unnest($1::uuid[]) AS id ORDER BY id
+SELECT id, $2 FROM unnest($1::pg_catalog.uuid[]) AS id ORDER BY id
 ON CONFLICT (capability_id) DO NOTHING`
 
 	sqlLockUsage = `
@@ -400,13 +400,13 @@ FOR UPDATE`
 UPDATE limes.usage u
 SET request_count = v.request_count, spent = v.spent, reserved = v.reserved, unit_code = v.unit_code,
     copies_under = v.copies_under, reserved_requests = v.reserved_requests
-FROM unnest($1::uuid[], $2::bigint[], $3::bigint[], $4::bigint[], $5::text[], $6::bigint[], $7::bigint[])
+FROM unnest($1::pg_catalog.uuid[], $2::bigint[], $3::bigint[], $4::bigint[], $5::pg_catalog.text[], $6::bigint[], $7::bigint[])
     AS v (capability_id, request_count, spent, reserved, unit_code, copies_under, reserved_requests)
 WHERE u.capability_id = v.capability_id`
 
 	sqlCreateCopies = `
 INSERT INTO limes.copy_usage (revocation_id, capability_id, tenant_id)
-SELECT id, $2, $3 FROM unnest($1::bytea[]) AS id ORDER BY id
+SELECT id, $2, $3 FROM unnest($1::pg_catalog.bytea[]) AS id ORDER BY id
 ON CONFLICT (capability_id, revocation_id) DO NOTHING`
 
 	sqlCountCopies = `SELECT count(*) FROM limes.copy_usage WHERE capability_id = $1`
@@ -420,7 +420,7 @@ FOR UPDATE`
 	sqlWriteCopies = `
 UPDATE limes.copy_usage c
 SET request_count = v.request_count, spent = v.spent, reserved = v.reserved
-FROM unnest($1::bytea[], $2::uuid[], $3::bigint[], $4::bigint[], $5::bigint[])
+FROM unnest($1::pg_catalog.bytea[], $2::pg_catalog.uuid[], $3::bigint[], $4::bigint[], $5::bigint[])
     AS v (revocation_id, capability_id, request_count, spent, reserved)
 WHERE c.capability_id = v.capability_id AND c.revocation_id = v.revocation_id`
 

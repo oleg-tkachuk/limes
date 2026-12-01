@@ -312,7 +312,7 @@ func (s *UsageStore) GetReservation(ctx context.Context, reservationID uuid.UUID
 const sqlListHolds = `
 SELECT ` + sqlHoldColumns + ` FROM limes.reservations
 WHERE capability_id = $1
-  AND ($2::timestamptz IS NULL OR (expires_at, id) > ($2, $3))
+  AND ($2::pg_catalog.timestamptz IS NULL OR (expires_at, id) > ($2, $3))
 ORDER BY expires_at, id
 LIMIT $4`
 
@@ -320,7 +320,7 @@ LIMIT $4`
 const sqlListTenantHolds = `
 SELECT ` + sqlHoldColumns + ` FROM limes.reservations
 WHERE tenant_id = $1
-  AND ($2::timestamptz IS NULL OR (expires_at, id) > ($2, $3))
+  AND ($2::pg_catalog.timestamptz IS NULL OR (expires_at, id) > ($2, $3))
 ORDER BY expires_at, id
 LIMIT $4`
 
@@ -810,12 +810,12 @@ WITH ranked AS (
 ), place AS (
     SELECT $4::int AS class,
         CASE WHEN $4::int = 1 THEN div($5::bigint::numeric * $9::numeric, $6::bigint) ELSE 0 END AS utilization,
-        $7::uuid AS tenant_id
+        $7::pg_catalog.uuid AS tenant_id
 )
 SELECT r.tenant_id, r.ceiling_max, r.ceiling_unlimited, r.spent, r.reserved, r.unit_code,
        r.period_start, r.period_end, r.updated_at, r.resource_version, r.period
 FROM ranked r, place p
-WHERE CASE $1::text
+WHERE CASE $1::pg_catalog.text
         WHEN '` + keepEvery + `' THEN true
         WHEN '` + keepUnlimited + `' THEN r.class = 2
         WHEN '` + keepAtOrPast + `' THEN r.class = 0 OR (r.class = 1 AND r.spent::numeric * $3::numeric >= $2::numeric * r.ceiling_max)
@@ -980,7 +980,7 @@ const (
 SELECT ` + sqlHoldColumns + ` FROM limes.reservations
 WHERE id IN (
     SELECT id FROM limes.reservations
-    WHERE expires_at <= coalesce($1::timestamptz, now())
+    WHERE expires_at <= coalesce($1::pg_catalog.timestamptz, now())
     ORDER BY expires_at, id
     LIMIT $2)
 ORDER BY id

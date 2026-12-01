@@ -11,10 +11,11 @@ import (
 )
 
 // releaseExpiredRoundTrips is a ReleaseExpired of one batch of holds, of any
-// size: one round trip reading and locking the holds due, one locking and
-// reading every counter they hold, one writing them all and deleting the
-// holds with COMMIT, and the transaction that looks for leases due, two.
-const releaseExpiredRoundTrips = 5
+// size: its two transactions' pins (pinRoundTrips each), one round trip
+// reading and locking the holds due, one locking and reading every counter
+// they hold, one writing them all and deleting the holds with COMMIT, and
+// the transaction that looks for leases due, two.
+const releaseExpiredRoundTrips = 2*pinRoundTrips + 5
 
 // releasedHolds is how many holds the larger batch releases.
 const releasedHolds = 6

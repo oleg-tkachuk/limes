@@ -125,7 +125,7 @@ WHERE capability_id = $1`
 	// their tenants (migration 033's index).
 	sqlDueLeases = `
 SELECT capability_id, tenant_id FROM limes.usage
-WHERE lease_id IS NOT NULL AND lease_expires <= coalesce($1::timestamptz, now())
+WHERE lease_id IS NOT NULL AND lease_expires <= coalesce($1::pg_catalog.timestamptz, now())
 ORDER BY lease_expires, capability_id
 LIMIT $2`
 
@@ -135,7 +135,7 @@ LIMIT $2`
 	// sqlLeasesFrom are the leaseholders $1 and those below it.
 	sqlLeasesFrom = `
 SELECT capability_id FROM limes.usage
-WHERE lease_id IS NOT NULL AND (capability_id = $1 OR lease_ancestors && ARRAY[$1::uuid])
+WHERE lease_id IS NOT NULL AND (capability_id = $1 OR lease_ancestors && ARRAY[$1::pg_catalog.uuid])
 ORDER BY capability_id`
 
 	// sqlLeasedBelow is whether a lease is held against any of $1.
@@ -620,7 +620,7 @@ func settleLeaseInto(c *counters, self *usageRow, l leaseState) {
 var sqlMatchingLeasesHead = `
 SELECT u.capability_id, u.tenant_id FROM limes.usage u
 JOIN ` + lineageView + ` h ON h.id = u.capability_id
-WHERE u.lease_id IS NOT NULL AND ($1::uuid IS NULL OR u.tenant_id = $1) AND h.revoked
+WHERE u.lease_id IS NOT NULL AND ($1::pg_catalog.uuid IS NULL OR u.tenant_id = $1) AND h.revoked
   AND EXISTS (
     SELECT 1 FROM ` + lineageView + ` c
     WHERE c.id IN (` + sqlChainUp("u.capability_id") + `) AND c.tenant_id = u.tenant_id`
