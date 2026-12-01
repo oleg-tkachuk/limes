@@ -582,7 +582,7 @@ func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
 		}
 	}
 	err = errors.Join(err, br.Close())
-	if err != nil && !(committing && committedByBatch(tx)) && !ownTransaction(ctx, tx) {
+	if err != nil && (!committing || !committedByBatch(tx)) && !ownTransaction(ctx, tx) {
 		return errs.Errorf("%w: %w: whether the callback ended it is not known: %w", meter.ErrOutcomeUnknown, ErrChargeTransaction, err)
 	}
 	if committing {
