@@ -100,6 +100,13 @@ func Run(ctx context.Context, conn *pgx.Conn, opts Options) error {
 	if err := ddl.CheckRuntimeRoles(opts.RuntimeRoles); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
+	return withSetting(ctx, conn, pgschema.SettingSearchPath, pgschema.PinnedSearchPath, "pin the search path", func() error {
+		return runPinned(ctx, conn, opts)
+	})
+}
+
+// runPinned is Run on conn, its search path pinned.
+func runPinned(ctx context.Context, conn *pgx.Conn, opts Options) error {
 	if err := ownSchema(ctx, conn); err != nil {
 		return err
 	}
@@ -152,8 +159,8 @@ func loadMigrations(ctx context.Context, conn *pgx.Conn) (*tern.Migrator, error)
 // sqlSetSession sets a setting for the rest of the session, and
 // sqlSettingNow reads one, empty when unset.
 const (
-	sqlSetSession = `SELECT set_config($1, $2, false)`
-	sqlSettingNow = `SELECT coalesce(current_setting($1, true), '')`
+	sqlSetSession = `SELECT pg_catalog.set_config($1, $2, false)`
+	sqlSettingNow = `SELECT coalesce(pg_catalog.current_setting($1, true), '')`
 )
 
 // scopeMigration scopes conn's session to every tenant as a migration
@@ -226,26 +233,37 @@ const restoreScopeTimeout = 5 * time.Second
 // migration run on the same connection keeps what it set — even when ctx
 // ends during the run. When it cannot come back, the connection is closed
 // rather than left scoped to every tenant.
-func migrateAllTenants(ctx context.Context, conn *pgx.Conn, run func(context.Context) error) (err error) {
+func migrateAllTenants(ctx context.Context, conn *pgx.Conn, run func(context.Context) error) error {
+	return withSetting(ctx, conn, pgschema.SettingAllTenants, pgschema.SettingAllTenantsOn, "scope to every tenant", func() error {
+		if err := run(ctx); err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+		return nil
+	})
+}
+
+// withSetting runs fn with conn's session setting name at value, and puts
+// the session's own value back after, even when ctx ends during fn: the
+// connection is the caller's, and a pool would hand it on still set. When
+// it cannot come back, the connection is closed rather than left so. what
+// names the change in the errors.
+func withSetting(ctx context.Context, conn *pgx.Conn, name, value, what string, fn func() error) (err error) {
 	var before string
-	if err := conn.QueryRow(ctx, sqlSettingNow, pgschema.SettingAllTenants).Scan(&before); err != nil {
-		return fmt.Errorf("migrate: read the scope: %w", err)
+	if err := conn.QueryRow(ctx, sqlSettingNow, name).Scan(&before); err != nil {
+		return fmt.Errorf("migrate: %s: read %s: %w", what, name, err)
 	}
-	if _, err := conn.Exec(ctx, sqlSetSession, pgschema.SettingAllTenants, pgschema.SettingAllTenantsOn); err != nil {
-		return fmt.Errorf("migrate: scope to every tenant: %w", err)
+	if _, err := conn.Exec(ctx, sqlSetSession, name, value); err != nil {
+		return fmt.Errorf("migrate: %s: %w", what, err)
 	}
 	defer func() {
 		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreScopeTimeout)
 		defer cancel()
-		if _, rerr := conn.Exec(restoreCtx, sqlSetSession, pgschema.SettingAllTenants, before); rerr != nil {
+		if _, rerr := conn.Exec(restoreCtx, sqlSetSession, name, before); rerr != nil {
 			_ = conn.Close(restoreCtx)
-			err = errors.Join(err, fmt.Errorf("migrate: restore the scope, connection closed: %w", rerr))
+			err = errors.Join(err, fmt.Errorf("migrate: restore %s, connection closed: %w", name, rerr))
 		}
 	}()
-	if err := run(ctx); err != nil {
-		return fmt.Errorf("migrate: %w", err)
-	}
-	return nil
+	return fn()
 }
 
 // ErrSchemaOwner is Run finding the store's schema owned by another role

@@ -68,11 +68,14 @@ type Step struct {
 	InTransaction bool
 }
 
-// stepPrelude begins a step run in a transaction: read committed, and
-// scoped to every tenant for that transaction alone, without which a
-// migration that moves rows sees none under the forced row-level security.
-var stepPrelude = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;\nSELECT set_config('" +
-	pgschema.SettingAllTenants + "', '" + pgschema.SettingAllTenantsOn + "', true);\n"
+// stepPrelude begins a step run in a transaction: read committed, scoped
+// to every tenant for that transaction alone, without which a migration
+// that moves rows sees none under the forced row-level security, and its
+// search path pinned to the catalog, so that nothing a role creates on the
+// tool's own path stands in for a name a migration calls.
+var stepPrelude = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;\nSELECT pg_catalog.set_config('" +
+	pgschema.SettingAllTenants + "', '" + pgschema.SettingAllTenantsOn + "', true),\n       pg_catalog.set_config('" +
+	pgschema.SettingSearchPath + "', '" + pgschema.PinnedSearchPath + "', true);\n"
 
 // stepSeparator ends a migration's last statement before the one SQL adds,
 // whether or not the migration ends it itself.
@@ -137,7 +140,7 @@ var migrationName = regexp.MustCompile(`^(\d+)_.+\.sql$`)
 // as pgstore/migrate's tern does before the first migration.
 const sqlSetupVersion = `CREATE SCHEMA IF NOT EXISTS ` + schema + `;
 CREATE TABLE IF NOT EXISTS ` + versionTable + `(version int4 NOT NULL PRIMARY KEY);
-INSERT INTO ` + versionTable + `(version) SELECT 0 WHERE 0 = (SELECT count(*) FROM ` + versionTable + `);`
+INSERT INTO ` + versionTable + `(version) SELECT 0 WHERE 0 OPERATOR(pg_catalog.=) (SELECT pg_catalog.count(*) FROM ` + versionTable + `);`
 
 // Setup is the SQL a consumer's tool runs once, before the first Step: it
 // creates the schema and the version table at version 0. Run it as the role
