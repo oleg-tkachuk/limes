@@ -594,6 +594,9 @@ func (c conn) runTx(ctx context.Context, writes bool, fn func(pgx.Tx) error) err
 		if !ok {
 			deferred = &deferTx{Tx: tx}
 		}
+		if deferred.lent == nil {
+			deferred.held = append(deferred.held, deferred.readSessionRole())
+		}
 		deferred.deferring = true
 		err := c.scope(ctx, deferred)
 		deferred.deferring = false

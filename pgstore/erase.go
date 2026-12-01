@@ -200,7 +200,7 @@ func (s *Store) EraseTenant(ctx context.Context, req limes.EraseTenantRequest, o
 			return nil
 		}
 		mark := &callMark{}
-		if err := sendWrites(ctx, tx, []heldStmt{markCallback(tx, mark), restoreSearchPath()}, false); err != nil {
+		if err := sendWrites(ctx, tx, beforeCallback(tx, mark), false); err != nil {
 			return err
 		}
 		callbackCtx, end := withTx(ctx, tx)

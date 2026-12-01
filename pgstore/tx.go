@@ -2,6 +2,7 @@ package pgstore
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"slices"
@@ -61,7 +62,10 @@ var ErrChargeTransaction = fmt.Errorf("%w: pgstore: the transaction a callback r
 // statements after it would run under that role, and a SET ROLE,
 // committed, would outlast the call on the pooled connection. That holds
 // for SET LOCAL ROLE as for SET ROLE; a callback that sets a role for its
-// own statements sets it back before it returns. One that sets it
+// own statements sets it back before it returns. A session role hidden
+// behind SET LOCAL ROLE outlasts no call either: a lent connection is
+// closed, and on a DB of your own the session's role is set back to the one
+// it had as the call's transaction began. One that sets it
 // where no ROLLBACK reaches — around a COMMIT or ROLLBACK of its own — has
 // the connection closed rather than given back under that role; on a
 // Config.DB that is a *pgx.Conn the store is then store_unavailable until
@@ -77,8 +81,8 @@ var ErrChargeTransaction = fmt.Errorf("%w: pgstore: the transaction a callback r
 // before the callback, so that COMMIT committed them, and that ROLLBACK
 // undid them. That holds whether the callback returns an error or nil, with
 // the cancellation of the call's context too, and when the transaction it
-// began after a COMMIT of its own is left failed; such a call is never run
-// again. A statement that fails in the call's own transaction committed
+// began after a COMMIT or ROLLBACK of its own is left failed; such a call is
+// never run again, and its connection is closed rather than given back. A statement that fails in the call's own transaction committed
 // nothing: the call fails with the callback's error alone.
 func TxFrom(ctx context.Context) (pgx.Tx, bool) {
 	tx, ok := ctx.Value(txKey{}).(*callbackTx)
@@ -290,36 +294,29 @@ const txStatusInTransaction = 'T'
 const txStatusInFailedTransaction = 'E'
 
 // outcomeCheckTimeout bounds the reads that tell whether a callback's SQL
-// committed the call (stillMarked, mayHaveCommitted). They run past the
+// committed the call (stillMarked, ownTransaction). They run past the
 // caller's cancellation: a caller that gave up is still answered whether
 // its call counted.
 const outcomeCheckTimeout = 5 * time.Second
 
-// xactAborted is what pg_xact_status answers of a transaction that rolled
-// back: the one answer that says the call's writes did not commit.
-const xactAborted = "aborted"
-
-// settingCallbackRole holds the session's role setting as the callback
-// found it, for the rest of the transaction.
+// settingCallbackRole holds, for sqlRoleKept, the session's role as the
+// callback found it: written after the callback returned, from the role
+// sqlMarkCharge read before it ran, so that no SQL of the callback's can
+// make it the role the session has now.
 const settingCallbackRole = "limes.callback_role"
 
 const (
-	// sqlMarkCharge sets settingCallbackRole to the session's role, local to
-	// the transaction, with the call's writes, and reads the transaction's
-	// id: sent after the writes, it has one.
-	sqlMarkCharge = `SELECT pg_catalog.set_config('` + settingCallbackRole + `', pg_catalog.current_setting('role'), true),
-       pg_catalog.pg_current_xact_id()::pg_catalog.text`
+	// sqlMarkCharge reads the session's role and the transaction's id, sent
+	// after the call's writes, so it has one.
+	sqlMarkCharge = `SELECT pg_catalog.current_setting('role'), pg_catalog.pg_current_xact_id()::pg_catalog.text`
 
-	// sqlCallStatus reads whether the transaction $1, the call's, committed:
-	// run after the transaction a callback left failed is rolled back.
-	sqlCallStatus = `SELECT pg_catalog.pg_xact_status($1::pg_catalog.xid8)`
-
-	// sqlRollback ends the failed transaction a callback left, so that
-	// sqlCallStatus can run on the connection.
-	sqlRollback = `ROLLBACK`
+	// sqlSetCallbackRole sets settingCallbackRole to $1, the role
+	// sqlMarkCharge read, local to the transaction, just before sqlRoleKept
+	// reads it.
+	sqlSetCallbackRole = `SELECT pg_catalog.set_config('` + settingCallbackRole + `', $1::pg_catalog.text, true)`
 
 	// sqlRoleKept fails, with sqlStateRoleChanged, when the session's role
-	// is not the one sqlMarkCharge found: the callback set one, which,
+	// is not the one sqlMarkCharge found (sqlSetCallbackRole): the callback set one, which,
 	// committed, would outlast the call on the pooled connection. A SET of
 	// the session is undone with the transaction its failure aborts.
 	sqlRoleKept = `DO $$ BEGIN
@@ -327,6 +324,12 @@ const (
     RAISE EXCEPTION USING ERRCODE = '` + sqlStateRoleChanged + `', MESSAGE = 'the callback set the session''s role';
   END IF;
 END $$`
+
+	// sqlSetSessionRole sets the session's role, not the transaction's, to
+	// $1, the one it had as the transaction began: a role the callback set
+	// for the session and hid behind SET LOCAL ROLE passes sqlRoleKept, and
+	// a DB of one's own commits it with nothing read after (sessionRoleBefore).
+	sqlSetSessionRole = `SELECT pg_catalog.set_config('role', $1::pg_catalog.text, false)`
 
 	// sqlStateRoleChanged is the SQLSTATE sqlRoleKept fails with: limes's
 	// own class, "LM".
@@ -345,6 +348,46 @@ END $$`
 	sqlStateDivisionByZero = "22012"
 )
 
+// callSavepoint names the savepoint a call takes just before its callback
+// runs: the call's own transaction holds it, and no transaction the
+// callback begins does. Random to the process, so the callback's SQL cannot
+// take one of the name in a transaction of its own; one name for every
+// call, so its statements stay prepared once per connection.
+var callSavepoint = "limes_call_" + rand.Text()
+
+var (
+	// sqlCallSavepoint takes callSavepoint, after the call's writes and its
+	// mark, before the callback's statements.
+	sqlCallSavepoint = "SAVEPOINT " + callSavepoint
+	// sqlBackToCallSavepoint succeeds only in the call's own transaction:
+	// one the callback ended and began again holds no callSavepoint. It
+	// undoes what the callback did after it, and runs only on a call that
+	// fails.
+	sqlBackToCallSavepoint = "ROLLBACK TO SAVEPOINT " + callSavepoint
+)
+
+// beforeCallback are the statements a call sends with its writes when a
+// callback is to run: the mark (markCallback), callSavepoint, and the
+// consumer's search path given back for the callback.
+func beforeCallback(tx pgx.Tx, m *callMark) []heldStmt {
+	return []heldStmt{markCallback(tx, m), {sql: sqlCallSavepoint}, restoreSearchPath()}
+}
+
+// ownTransaction reports whether the transaction open on tx is still the
+// call's own (sqlBackToCallSavepoint), on a call that fails: past the
+// caller's cancellation, bounded by outcomeCheckTimeout, on the connection
+// when tx names one, or through tx. No answer is not the call's.
+func ownTransaction(ctx context.Context, tx pgx.Tx) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outcomeCheckTimeout)
+	defer cancel()
+	var on execer = tx
+	if conn := tx.Conn(); conn != nil {
+		on = conn
+	}
+	_, err := on.Exec(ctx, sqlBackToCallSavepoint)
+	return err == nil
+}
+
 // callback is the caller's callback over a call's writes — onCharged,
 // onBumped or onRefunded, bound to the receipt it is handed.
 type callback func(ctx context.Context) error
@@ -361,7 +404,7 @@ func (c *counters) writeThenCall(ctx context.Context, tx pgx.Tx, now time.Time, 
 		return c.writeBatch(ctx, tx, now, writeTenant, last, then)
 	}
 	m := &callMark{}
-	then = append(then, markCallback(tx, m), restoreSearchPath())
+	then = append(then, beforeCallback(tx, m)...)
 	if err := c.writeBatch(ctx, tx, now, writeTenant, false, then); err != nil {
 		return err
 	}
@@ -393,18 +436,20 @@ func endedByCallback(tx pgx.Tx, err error) error {
 // call when the transaction it left cannot be read.
 type callMark struct {
 	xid string
+	// role is the session's role as the callback found it.
+	role string
 }
 
-// markCallback is sqlMarkCharge, its results read into m.xid and into tx's
+// markCallback is sqlMarkCharge, its results read into m and into tx's
 // callbackRole: the role the connection must be under when it goes back to
 // its pool.
 func markCallback(tx pgx.Tx, m *callMark) heldStmt {
 	return heldStmt{sql: sqlMarkCharge, into: func(br pgx.BatchResults) error {
-		var role string
-		if err := br.QueryRow().Scan(&role, &m.xid); err != nil {
+		if err := br.QueryRow().Scan(&m.role, &m.xid); err != nil {
 			return err
 		}
 		if d, ok := tx.(*deferTx); ok {
+			role := m.role
 			d.callbackRole = &role
 		}
 		return nil
@@ -425,18 +470,22 @@ func (d deadlockOutside) Unwrap() error { return d.err }
 // COMMIT, ROLLBACK, or either followed by BEGIN — committed or undid the
 // call's writes as that SQL had it, so the call fails as endCallback fails
 // it, ErrChargeTransaction and meter.ErrOutcomeUnknown, beside err: a plain
-// error would tell the caller nothing counted. So does one that left a
-// transaction failed after a COMMIT of its own (mayHaveCommitted), and one
-// whose transaction cannot be told from the call's. A deadlock with the
-// call's transaction still the marked one is deadlockOutside: PostgreSQL
-// aborted another transaction, not this one. Neither is run again; a
-// failure in the call's own transaction, which committed nothing, is.
+// error would tell the caller nothing counted. So does one whose
+// transaction cannot be told from the call's: a failed one is the call's
+// own only when it still holds callSavepoint (ownTransaction). A deadlock
+// with the call's transaction still the marked one is deadlockOutside:
+// PostgreSQL aborted another transaction, not this one. Neither is run
+// again; a failure in the call's own transaction, which committed nothing,
+// is.
 func callbackFailure(ctx context.Context, tx pgx.Tx, m *callMark, err error) error {
 	switch txStatus(tx) {
 	case txStatusIdle:
 		return errs.Errorf("%w: %w: the callback ended it: %w", meter.ErrOutcomeUnknown, ErrChargeTransaction, deadlockOutside{err})
 	case txStatusInTransaction:
 		marked, known := stillMarked(ctx, tx, m.xid)
+		if !known && ownTransaction(ctx, tx) {
+			return err
+		}
 		if !known {
 			return errs.Errorf("%w: %w: whether the callback ended it is not known: %w", meter.ErrOutcomeUnknown, ErrChargeTransaction, deadlockOutside{err})
 		}
@@ -447,7 +496,7 @@ func callbackFailure(ctx context.Context, tx pgx.Tx, m *callMark, err error) err
 			return deadlockOutside{err}
 		}
 	case txStatusInFailedTransaction:
-		if mayHaveCommitted(ctx, tx, m) {
+		if !ownTransaction(ctx, tx) {
 			return errs.Errorf("%w: %w: the callback ended it and left another failed: %w", meter.ErrOutcomeUnknown, ErrChargeTransaction, deadlockOutside{err})
 		}
 	}
@@ -475,29 +524,6 @@ func stillMarked(ctx context.Context, tx execer, mark string) (marked, known boo
 	return err == nil, err == nil
 }
 
-// mayHaveCommitted reports whether the call's writes may have committed when
-// a callback left a transaction failed: the failed one is the call's own,
-// which committed nothing, or one the callback began after a COMMIT of its
-// own. Only the call's transaction id tells which: it rolls the failed one
-// back and reads that id's status (sqlCallStatus), past the caller's
-// cancellation. Anything but "aborted", or no answer, may have committed.
-func mayHaveCommitted(ctx context.Context, tx pgx.Tx, m *callMark) bool {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outcomeCheckTimeout)
-	defer cancel()
-	conn := tx.Conn()
-	if conn == nil || m.xid == "" {
-		return true
-	}
-	if _, err := conn.Exec(ctx, sqlRollback); err != nil {
-		return true
-	}
-	var status *string
-	if err := conn.QueryRow(ctx, sqlCallStatus, m.xid).Scan(&status); err != nil || status == nil {
-		return true
-	}
-	return *status != xactAborted
-}
-
 // endCallback ends a call whose writes were sent, marked mark, before its
 // callback ran: it refuses one whose transaction the callback ended with SQL
 // of its own — COMMIT, ROLLBACK, or either followed by BEGIN in the same
@@ -509,18 +535,17 @@ func mayHaveCommitted(ctx context.Context, tx pgx.Tx, m *callMark) bool {
 // The call's writes went before the callback, so its COMMIT committed them
 // and its ROLLBACK undid them, under locks it no longer held: which one ran
 // is not known to the store, and the call fails as meter.ErrOutcomeUnknown
-// too. One that left the transaction failed committed nothing when that
-// transaction is the call's own; when it is one the callback began after a
-// COMMIT of its own, the call committed (mayHaveCommitted). A batch the
-// caller's cancellation kept from being sent checked nothing, so the mark
-// is read again past the cancellation (stillMarked).
+// too. A check that does not answer — it fails otherwise than by finding
+// another transaction, or the caller's cancellation cut it off — answers a
+// plain failure only once the transaction is shown to be the call's own
+// (ownTransaction), and meter.ErrOutcomeUnknown otherwise.
 func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
 	switch status := txStatus(tx); status {
 	case txStatusInTransaction:
 	case txStatusIdle:
 		return errs.Errorf("%w: %w: the callback ended it", meter.ErrOutcomeUnknown, ErrChargeTransaction)
 	case txStatusInFailedTransaction:
-		if mayHaveCommitted(ctx, tx, m) {
+		if !ownTransaction(ctx, tx) {
 			return errs.Errorf("%w: %w: the callback ended it and left another failed", meter.ErrOutcomeUnknown, ErrChargeTransaction)
 		}
 		return fmt.Errorf("%w: the callback left it failed (status %q)", ErrChargeTransaction, status)
@@ -529,7 +554,11 @@ func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
 	}
 	b := &pgx.Batch{}
 	b.Queue(sqlChargeStillOpen, m.xid)
+	b.Queue(sqlSetCallbackRole, m.role)
 	b.Queue(sqlRoleKept)
+	if role := sessionRoleBefore(tx); role != nil {
+		b.Queue(sqlSetSessionRole, *role)
+	}
 	committing := last && queueCommit(tx, b)
 	if !committing {
 		// The store's statements may follow: pinned again, after the
@@ -544,19 +573,17 @@ func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
 	}
 	if err == nil {
 		_, err = br.Exec()
+	}
+	if err == nil {
+		_, err = br.Exec()
 		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == sqlStateRoleChanged {
 			_ = br.Close() // its error is the check's, answered: COMMIT did not run
 			return fmt.Errorf("%w: the callback set the session's role, which would outlast the call", ErrChargeTransaction)
 		}
 	}
 	err = errors.Join(err, br.Close())
-	if sentNothing(err) {
-		// The checks never reached the database — the caller gave up before
-		// the batch left — so whose transaction this is was not read: read
-		// it past the cancellation, as callbackFailure does.
-		if marked, known := stillMarkedOnConn(ctx, tx, m.xid); !known || !marked {
-			return errs.Errorf("%w: %w: whether the callback ended it is not known: %w", meter.ErrOutcomeUnknown, ErrChargeTransaction, err)
-		}
+	if err != nil && (!committing || !committedByBatch(tx)) && !ownTransaction(ctx, tx) {
+		return errs.Errorf("%w: %w: whether the callback ended it is not known: %w", meter.ErrOutcomeUnknown, ErrChargeTransaction, err)
 	}
 	if committing {
 		return commitOutcome(tx, err)
@@ -564,15 +591,22 @@ func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
 	return err
 }
 
-// stillMarkedOnConn is stillMarked on the connection tx is open on: a
-// transaction whose batch queued COMMIT takes no more statements, though
-// that batch never left. No connection leaves it unknown.
-func stillMarkedOnConn(ctx context.Context, tx pgx.Tx, mark string) (marked, known bool) {
-	conn := tx.Conn()
-	if conn == nil {
-		return false, false
+// sessionRoleBefore is the session's role as tx began, on a transaction a
+// DB of one's own began, which commits it with no role read after: nil on a
+// lent connection, which reads the role after COMMIT (deferTx.queueCommit).
+func sessionRoleBefore(tx pgx.Tx) *string {
+	d, ok := tx.(*deferTx)
+	if !ok || d.lent != nil {
+		return nil
 	}
-	return stillMarked(ctx, conn, mark)
+	return d.sessionRole
+}
+
+// committedByBatch reports whether the COMMIT a call queued in its last
+// batch answered committed (deferTx.queueCommit).
+func committedByBatch(tx pgx.Tx) bool {
+	d, ok := tx.(*deferTx)
+	return ok && d.committed
 }
 
 // txStatus is the status of the connection tx is open on, as PostgreSQL
@@ -584,13 +618,6 @@ func txStatus(tx pgx.Tx) byte {
 		return txStatusInTransaction
 	}
 	return conn.PgConn().TxStatus()
-}
-
-// sentNothing reports whether err is a batch the database never received:
-// refused before it was sent, as pgx refuses one on a context already done.
-func sentNothing(err error) bool {
-	var pgErr *pgconn.PgError
-	return err != nil && !errors.As(err, &pgErr) && pgconn.SafeToRetry(err)
 }
 
 // closedRow is a QueryRow on a transaction the callback no longer holds.

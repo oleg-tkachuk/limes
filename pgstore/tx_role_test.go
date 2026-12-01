@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/oleg-tkachuk/limes/meter"
@@ -150,9 +151,12 @@ func TestTxFromRefusesACallbackReturningUnderALocalRole(t *testing.T) {
 }
 
 // A callback that sets the session's role and hides it behind SET LOCAL
-// ROLE NONE passes the in-transaction check, and its COMMIT, sent in the
-// call's last batch, keeps the session's role: the connection is closed
-// rather than given back, so no later call on the pool runs as that role.
+// ROLE NONE passes the in-transaction check. On a lent connection the
+// COMMIT sent in the call's last batch keeps the session's role, and the
+// connection is closed rather than given back; on a DB of one's own the
+// session's role is set back to the one it had before the call, the
+// consumer's Scope setting one for the transaction or not. No later call on
+// the pool runs as that role.
 func TestTxFromKeepsNoSessionRoleMaskedByALocalOne(t *testing.T) {
 	masked := func(ctx context.Context) error {
 		tx, _ := TxFrom(ctx)
@@ -163,14 +167,41 @@ func TestTxFromKeepsNoSessionRoleMaskedByALocalOne(t *testing.T) {
 		}
 		return nil
 	}
-	for _, c := range callbackCalls {
-		t.Run(c.name, func(t *testing.T) {
-			f := newTenantFixture(t)
-			ctx := WithTenant(t.Context(), f.mine)
-			if err := c.run(t, f, ctx, masked); err != nil && !errors.Is(err, ErrChargeTransaction) {
-				t.Errorf("%s whose callback masked a session role: err = %v", c.name, err)
+	for _, d := range cancelDBs {
+		for scopeName, scope := range scopesSettingRoles {
+			for _, c := range callbackCalls {
+				t.Run(d.name+"/"+scopeName+"/"+c.name, func(t *testing.T) {
+					app.Reset() // no role an earlier case left on the pool
+					f := newTenantFixture(t)
+					db := d.of(t, app)
+					var err error
+					if f.records, err = NewStore(Config{DB: db, Now: f.clock.Now, Scope: scope}); err != nil {
+						t.Fatal(err)
+					}
+					if f.usage, err = NewUsageStore(Config{DB: db, Now: f.clock.Now, Scope: scope}); err != nil {
+						t.Fatal(err)
+					}
+					ctx := WithTenant(t.Context(), f.mine)
+					if err := c.run(t, f, ctx, masked); err != nil && !errors.Is(err, ErrChargeTransaction) {
+						t.Errorf("%s whose callback masked a session role: err = %v", c.name, err)
+					}
+					checkPoolSetsNoRole(t, c.name+" whose callback masked a session role")
+				})
 			}
-			checkPoolSetsNoRole(t, c.name+" whose callback masked a session role")
-		})
+		}
 	}
+}
+
+// scopesSettingRoles are Scopes the masked role is set back past: the
+// default, and one that also sets a role for the transaction, which the
+// session must not keep.
+var scopesSettingRoles = map[string]func(context.Context, pgx.Tx) error{
+	"the default Scope": ScopeFromContext,
+	"a Scope setting a local role": func(ctx context.Context, tx pgx.Tx) error {
+		if err := ScopeFromContext(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, sqlSetLocalRole)
+		return err
+	},
 }
