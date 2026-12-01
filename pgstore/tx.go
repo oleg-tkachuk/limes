@@ -371,9 +371,20 @@ func (c *counters) writeThenCall(ctx context.Context, tx pgx.Tx, now time.Time, 
 		return call(callbackCtx)
 	}()
 	if err != nil {
-		return callbackFailure(ctx, tx, m, err)
+		return endedByCallback(tx, callbackFailure(ctx, tx, m, err))
 	}
-	return endCallback(ctx, tx, m, last)
+	return endedByCallback(tx, endCallback(ctx, tx, m, last))
+}
+
+// endedByCallback is err, the outcome of a call whose callback ran; when it
+// is meter.ErrOutcomeUnknown — the callback ended the transaction, or
+// whether it did could not be read — the lent connection is closed rather
+// than given back (deferTx.callbackEnded).
+func endedByCallback(tx pgx.Tx, err error) error {
+	if d, ok := tx.(*deferTx); ok && errors.Is(err, meter.ErrOutcomeUnknown) {
+		d.callbackEnded = true
+	}
+	return err
 }
 
 // callMark is how a call's transaction is known after its callback ran:

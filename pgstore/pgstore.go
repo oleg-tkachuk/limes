@@ -604,10 +604,26 @@ func (c conn) runTx(ctx context.Context, writes bool, fn func(pgx.Tx) error) err
 		return fn(deferred)
 	}, commitErr)
 	if deferred != nil && deferred.discarded {
-		c.log.WarnContext(ctx, "pgstore: a callback left the session under another role than it found; the connection is closed rather than given back")
+		reason := discardRole
+		if deferred.callbackEnded {
+			reason = discardEnded
+		}
+		c.log.WarnContext(ctx, "pgstore: a callback left the session changed; the connection is closed rather than given back",
+			slog.String(logKeyReason, reason))
 	}
 	return reportFailure(ctx, c.log, err, writes)
 }
+
+// Why a lent connection a callback ran on is closed rather than given back,
+// as runTx logs it.
+const (
+	// discardRole is a callback that left the session under another role
+	// than it found.
+	discardRole = "the callback left another role set"
+	// discardEnded is a callback that ended the call's transaction with SQL
+	// of its own, which may have left anything set for the session.
+	discardEnded = "the callback ended the call's transaction"
+)
 
 // inTenantTx is inTx for a call whose request names tenant: it refuses a
 // scope that does not admit tenant before fn reads a row, so a call under
