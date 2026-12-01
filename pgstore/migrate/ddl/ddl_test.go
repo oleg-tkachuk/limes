@@ -53,9 +53,9 @@ func TestStepsAreTheMigrationFiles(t *testing.T) {
 	}
 }
 
-// SQL records the step's version after the migration, ending with a
-// terminator, and a transactional step opens read committed and scoped to
-// every tenant.
+// SQL guards the version column's type before the migration and records
+// the step's version after it, ending with a terminator, and a
+// transactional step opens read committed and scoped to every tenant.
 func TestStepSQL(t *testing.T) {
 	in := Step{Version: 7, Migration: "SELECT 1", InTransaction: true}
 	out := Step{Version: 8, Migration: "SELECT 2", InTransaction: false}
@@ -65,12 +65,15 @@ func TestStepSQL(t *testing.T) {
 		prefix string
 		suffix string
 	}{
-		{in, readCommitted, sqlVersionCatalogType + "\nUPDATE " + versionTable + " SET version = 7;"},
-		{out, "SELECT 2", sqlVersionCatalogType + "\nUPDATE " + versionTable + " SET version = 8;"},
+		{in, readCommitted, "UPDATE " + versionTable + " SET version = 7;"},
+		{out, sqlVersionGuard, "UPDATE " + versionTable + " SET version = 8;"},
 	} {
 		sql := tc.step.SQL()
 		if !strings.HasPrefix(sql, tc.prefix) || !strings.HasSuffix(sql, tc.suffix) || !strings.Contains(sql, tc.step.Migration) {
 			t.Errorf("Step%+v.SQL() = %q, want it to begin %q, hold the migration, and end %q", tc.step, sql, tc.prefix, tc.suffix)
+		}
+		if g, m := strings.Index(sql, sqlVersionGuard), strings.Index(sql, tc.step.Migration); g < 0 || g > m {
+			t.Errorf("Step%+v.SQL() does not guard the version column before the migration: %q", tc.step, sql)
 		}
 	}
 	if !strings.Contains(in.SQL(), "'"+pgschema.SettingAllTenants+"', '"+pgschema.SettingAllTenantsOn+"', true") {
@@ -80,6 +83,25 @@ func TestStepSQL(t *testing.T) {
 		t.Errorf("a step outside a transaction sets what only a transaction holds: %q", out.SQL())
 	}
 }
+
+// Migration 046 is the version guard itself, for a tool that applies the
+// files as they are rather than Steps: it rebinds or refuses the version
+// column as every step does first.
+func TestTheVersionStepIsTheGuard(t *testing.T) {
+	steps, err := Steps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range steps {
+		if s.Name == versionGuardMigration && !strings.HasSuffix(s.Migration, sqlVersionGuard) {
+			t.Errorf("%s is not the version guard: %q", s.Name, s.Migration)
+		}
+	}
+}
+
+// versionGuardMigration is the migration that gave the version column the
+// catalog's type.
+const versionGuardMigration = "046_version_column_catalog_type.sql"
 
 // Everything a tool is handed ends with a statement terminator.
 func TestEverySQLEndsWithATerminator(t *testing.T) {
@@ -114,10 +136,10 @@ func code(sql string) []string {
 	return out
 }
 
-// A transactional step is its SQL, whole. A non-transactional one is each
-// of its statements, then the version record: each statement one
-// statement, ending at its line's end, none dollar-quoted, and together
-// every line of the migration.
+// A transactional step is its SQL, whole. A non-transactional one is the
+// version guard, each of its statements, then the version record alone:
+// each of the migration's statements one statement, ending at its line's
+// end, none dollar-quoted, and together every line of the migration.
 func TestStatements(t *testing.T) {
 	steps, err := Steps()
 	if err != nil {
@@ -136,11 +158,14 @@ func TestStatements(t *testing.T) {
 		if strings.Contains(s.Migration, dollarQuote) {
 			t.Errorf("%s: runs outside a transaction and holds a dollar-quoted body, which Statements cannot split", s.Name)
 		}
-		if last := got[len(got)-1]; last != s.record() {
-			t.Errorf("%s: the last statement is %q, want the version record", s.Name, last)
+		if first := got[0]; first != sqlVersionGuard {
+			t.Errorf("%s: the first statement is %q, want the version guard", s.Name, first)
+		}
+		if last := got[len(got)-1]; last != s.record() || strings.Count(last, statementTerminator) != 1 {
+			t.Errorf("%s: the last statement is %q, want the version record alone", s.Name, last)
 		}
 		var joined []string
-		for _, stmt := range got[:len(got)-1] {
+		for _, stmt := range got[1 : len(got)-1] {
 			lines := code(stmt)
 			if n := strings.Count(strings.Join(lines, "\n"), statementTerminator); n != 1 {
 				t.Errorf("%s: a statement holds %d terminators: %q", s.Name, n, stmt)

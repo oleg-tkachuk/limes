@@ -15,6 +15,14 @@ const (
 	VersionTable     = Name + "." + VersionTableName
 )
 
+// VersionColumn is the version table's one column.
+const VersionColumn = "version"
+
+// SQLStateVersionType is the SQLSTATE the version guard raises for a version
+// column of a type other than the catalog's int4 or a domain over it:
+// limes's own class, "LM".
+const SQLStateVersionType = "LM002"
+
 // Version is the last migration pgstore/migrate carries, and so the version
 // the stores query: tern numbers the migrations from one without a gap.
 // pgstore/migrate's tests hold it to the migrations it embeds.

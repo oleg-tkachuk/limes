@@ -3062,7 +3062,7 @@ Run brings the store's schema up to the one this version of the package queries,
 
 It holds a session advisory lock while it migrates, so replicas starting together migrate once, and creates nothing before it holds it. The lock is the one every migration run by github.com/jackc/tern takes, as earlier versions of Run did. Run asks for it again after a pause rather than waiting on it in a statement, which would hold a snapshot that a concurrent index build under the lock waits on: the two would deadlock. It is reentrant within one session, so a consumer migrating with tern runs Run on the connection its own run holds, never on a second one, which would wait on that run for ever. A consumer with another migration tool runs Run before it, or applies Steps with that tool instead.
 
-Run applies Steps as a tool does, its session's search path pinned to the catalog from its first statement to its last and its own path put back after, so no function, operator or type a role creates on the owner's path, whatever sets it — the session, the role, the database — stands in for the catalog's in a migration, in the version record or in the lock.
+Run applies Steps as a tool does, its session's search path pinned to the catalog from its first statement to its last and its own path put back after, so no function, operator or type a role creates on the owner's path, whatever sets it — the session, the role, the database — stands in for the catalog's in a migration, in the version record or in the lock. It reads the version before the lock only from a table of its own schema whose column is the catalog's int4, and refuses, with limes.ErrInvalidConfig, a version column of any other type than that or a domain over it, unread: reading or converting it would run that type's own code as the role migrating.
 
 Migration 014, which pgstore v0.31.0 brought, now builds its three indexes CONCURRENTLY, outside a transaction, holding no writes, as every later migration that indexes an existing table does, so a Run at startup holds none. Its first form, in v0.31.0 and the releases up to the one that changed it, built them with a plain CREATE INDEX, which held writes to limes.capabilities and limes.revocations for some seconds on a million records; a store that ran that one has the indexes, and Run does not run 014 there again.
 
@@ -3230,7 +3230,7 @@ Grants are the statements that give each runtime role what the stores need of th
 func Setup() string
 ```
 
-Setup is the SQL a consumer's tool runs once, before the first Step: it creates the schema and the version table at version 0. Run it as the role that owns the schema and applies the steps.
+Setup is the SQL a consumer's tool runs once, before the first Step: it creates the schema and the version table at version 0, and refuses a version column of a type other than the catalog's int4 or a domain over it, as every Step does first. Run it as the role that owns the schema and applies the steps.
 
 <sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>
 <a id="ddl.Version"></a>
@@ -3287,7 +3287,7 @@ Steps are the migrations in order, numbered from one without a gap, as tern numb
 func (s Step) SQL() string
 ```
 
-SQL is what a tool applies for a transactional step: the prelude, the migration, then the version record, ending with a statement terminator. For a non-transactional step it is the migration and the record as one text, which a tool that sends one string runs as an implicit transaction; send Statements instead.
+SQL is what a tool applies for a transactional step: the prelude, the version guard, the migration, then the version record, ending with a statement terminator. For a non-transactional step it is the guard, the migration and the record as one text, which a tool that sends one string runs as an implicit transaction; send Statements instead.
 
 <sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>
 <a id="ddl.Step.Statements"></a>
@@ -3298,6 +3298,6 @@ SQL is what a tool applies for a transactional step: the prelude, the migration,
 func (s Step) Statements() []string
 ```
 
-Statements is the step as a tool sends it. A transactional step is SQL alone, run as one transaction. A non-transactional step is each of its statements and then the version record, to send one at a time outside any transaction. Such a migration holds no dollar-quoted body and ends each statement at a line's end, which is what lets it be split here without a parser; a test holds every one to that.
+Statements is the step as a tool sends it. A transactional step is SQL alone, run as one transaction. A non-transactional step is the version guard, each of its statements, then the version record, each one statement, to send one at a time outside any transaction. Such a migration holds no dollar-quoted body and ends each statement at a line's end, which is what lets it be split here without a parser; a test holds every one to that.
 
 <sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>

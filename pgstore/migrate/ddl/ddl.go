@@ -81,44 +81,69 @@ var stepPrelude = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;\nSELECT pg_ca
 // whether or not the migration ends it itself.
 const stepSeparator = "\n;\n"
 
-// sqlVersionCatalogType gives the version column the catalog's type, named
-// in full: a column an earlier Setup bound, on a tool's path, to a type a role
-// created there would otherwise check every version written to it as the
-// role writing it. On a column of that type already it changes and rewrites
-// nothing.
-const sqlVersionCatalogType = "ALTER TABLE " + versionTable + " ALTER COLUMN version TYPE pg_catalog.int4;"
+// sqlVersionGuard begins Setup and every step, before any version is
+// written or read: a version column an earlier Setup bound, on a tool's
+// path, to a type a role created there would otherwise have that role's
+// code run on every version written, as the role writing it. A column of
+// the catalog's int4 is left as it is, so a view a reader makes of it stops
+// nothing; a domain over int4 is rebound to it, which converts no value;
+// any other type is refused (pgschema.SQLStateVersionType) unread, since
+// reading or converting it runs its owner's casts. Every name is the
+// catalog's, in full: a tool runs it on its own session's path.
+const sqlVersionGuard = `DO $limes_version$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
+    WHERE a.attrelid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass
+      AND a.attname OPERATOR(pg_catalog.=) '` + pgschema.VersionColumn + `'
+      AND a.atttypid OPERATOR(pg_catalog.=) 'pg_catalog.int4'::pg_catalog.regtype) THEN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) a.atttypid
+      WHERE a.attrelid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass
+        AND a.attname OPERATOR(pg_catalog.=) '` + pgschema.VersionColumn + `'
+        AND t.typtype OPERATOR(pg_catalog.=) '` + typtypeDomain + `'
+        AND t.typbasetype OPERATOR(pg_catalog.=) 'pg_catalog.int4'::pg_catalog.regtype) THEN
+      RAISE EXCEPTION USING ERRCODE = '` + pgschema.SQLStateVersionType + `',
+        MESSAGE = '` + versionTable + `.` + pgschema.VersionColumn + ` is of a type other than pg_catalog.int4';
+    END IF;
+    ALTER TABLE ` + versionTable + ` ALTER COLUMN ` + pgschema.VersionColumn + ` TYPE pg_catalog.int4;
+  END IF;
+END
+$limes_version$;`
 
-// record is the statements that record the step's version, so
-// pgstore.CheckSchema reads it and pgstore/migrate carries on from it: the
-// column's type rebound first (sqlVersionCatalogType), so no step writes it
-// through a type another role created.
+// typtypeDomain is pg_type.typtype of a domain.
+const typtypeDomain = "d"
+
+// record is the statement that records the step's version, so
+// pgstore.CheckSchema reads it and pgstore/migrate carries on from it.
 func (s Step) record() string {
-	return sqlVersionCatalogType + "\n" + fmt.Sprintf("UPDATE %s SET version = %d;", versionTable, s.Version)
+	return fmt.Sprintf("UPDATE %s SET version = %d;", versionTable, s.Version)
 }
 
 // SQL is what a tool applies for a transactional step: the prelude, the
-// migration, then the version record, ending with a statement terminator.
-// For a non-transactional step it is the migration and the record as one
-// text, which a tool that sends one string runs as an implicit transaction;
-// send Statements instead.
+// version guard, the migration, then the version record, ending with a
+// statement terminator. For a non-transactional step it is the guard, the
+// migration and the record as one text, which a tool that sends one string
+// runs as an implicit transaction; send Statements instead.
 func (s Step) SQL() string {
+	body := sqlVersionGuard + "\n" + s.Migration + stepSeparator + s.record()
 	if !s.InTransaction {
-		return s.Migration + stepSeparator + s.record()
+		return body
 	}
-	return stepPrelude + s.Migration + stepSeparator + s.record()
+	return stepPrelude + body
 }
 
 // Statements is the step as a tool sends it. A transactional step is SQL
-// alone, run as one transaction. A non-transactional step is each of its
-// statements and then the version record, to send one at a time outside
-// any transaction. Such a migration holds no dollar-quoted body and ends
-// each statement at a line's end, which is what lets it be split here
-// without a parser; a test holds every one to that.
+// alone, run as one transaction. A non-transactional step is the version
+// guard, each of its statements, then the version record, each one
+// statement, to send one at a time outside any transaction. Such a
+// migration holds no dollar-quoted body and ends each statement at a line's
+// end, which is what lets it be split here without a parser; a test holds
+// every one to that.
 func (s Step) Statements() []string {
 	if s.InTransaction {
 		return []string{s.SQL()}
 	}
-	return append(splitStatements(s.Migration), s.record())
+	return append(append([]string{sqlVersionGuard}, splitStatements(s.Migration)...), s.record())
 }
 
 // splitStatements is sql's statements, each ending at a line that ends with
@@ -149,14 +174,19 @@ var migrationName = regexp.MustCompile(`^(\d+)_.+\.sql$`)
 // as pgstore/migrate does before the first migration. It names the
 // catalog's type, function and operator in full: a tool runs it on its own
 // session's path, and a type bound to the version column when the table is
-// made would be checked on every version written after.
+// made would be checked on every version written after. The version guard
+// goes before the first version is written, on a table an earlier Setup
+// made.
 const sqlSetupVersion = `CREATE SCHEMA IF NOT EXISTS ` + schema + `;
 CREATE TABLE IF NOT EXISTS ` + versionTable + `(version pg_catalog.int4 NOT NULL PRIMARY KEY);
+` + sqlVersionGuard + `
 INSERT INTO ` + versionTable + `(version) SELECT 0 WHERE 0 OPERATOR(pg_catalog.=) (SELECT pg_catalog.count(*) FROM ` + versionTable + `);`
 
 // Setup is the SQL a consumer's tool runs once, before the first Step: it
-// creates the schema and the version table at version 0. Run it as the role
-// that owns the schema and applies the steps.
+// creates the schema and the version table at version 0, and refuses a
+// version column of a type other than the catalog's int4 or a domain over
+// it, as every Step does first. Run it as the role that owns the schema and
+// applies the steps.
 func Setup() string { return sqlSetupVersion }
 
 // Steps are the migrations in order, numbered from one without a gap, as
