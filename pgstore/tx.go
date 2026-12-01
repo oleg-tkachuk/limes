@@ -494,6 +494,12 @@ func callbackFailure(ctx context.Context, tx pgx.Tx, m *callMark, err error) err
 	case txStatusInTransaction:
 		marked, known := stillMarked(ctx, tx, m.xid)
 		if !known && ownTransaction(ctx, tx) {
+			// A connection that reported the transaction open shows the
+			// deadlock aborted another; a DB whose transaction names no
+			// connection is only taken to be open, and may be the call's.
+			if tx.Conn() != nil && isDeadlock(err) {
+				return deadlockOutside{err}
+			}
 			return err
 		}
 		if !known {
