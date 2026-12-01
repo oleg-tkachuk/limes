@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/oleg-tkachuk/limes/pgstore/internal/pgschema"
 )
 
 // The store's own statements resolve the catalog's operators, functions and
@@ -22,7 +24,7 @@ import (
 // outside a store transaction — name the catalog's in full instead.
 
 // settingSearchPath is the run-time parameter the search path is.
-const settingSearchPath = "search_path"
+const settingSearchPath = pgschema.SettingSearchPath
 
 // settingConsumerPath keeps the consumer's search path, local to the
 // transaction, while the store's is pinned.
@@ -33,7 +35,7 @@ const settingConsumerPath = "limes.consumer_search_path"
 // temporary table stands in for a relation either. A variable so that the
 // package's tests can put their clock schema before pg_catalog
 // (db_clock_test.go); nothing else sets it.
-var pinnedSearchPath = "pg_catalog, pg_temp"
+var pinnedSearchPath = pgschema.PinnedSearchPath
 
 const (
 	// sqlPinSearchPath keeps the search path in force as the consumer's
