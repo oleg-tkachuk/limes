@@ -64,8 +64,10 @@ var ErrChargeTransaction = fmt.Errorf("%w: pgstore: the transaction a callback r
 // for SET LOCAL ROLE as for SET ROLE; a callback that sets a role for its
 // own statements sets it back before it returns. A session role hidden
 // behind SET LOCAL ROLE outlasts no call either: a lent connection is
-// closed, and on a DB of your own the session's role is set back to the one
-// it had as the call's transaction began. One that sets it
+// closed, and on a DB of your own the session's role is set back to none,
+// any role the transaction began with kept for the transaction alone: a
+// connection of a DB of your own carries no session role past a call whose
+// callback ran. One that sets it
 // where no ROLLBACK reaches — around a COMMIT or ROLLBACK of its own — has
 // the connection closed rather than given back under that role; on a
 // Config.DB that is a *pgx.Conn the store is then store_unavailable until
@@ -325,11 +327,19 @@ const (
   END IF;
 END $$`
 
-	// sqlSetSessionRole sets the session's role, not the transaction's, to
-	// $1, the one it had as the transaction began: a role the callback set
-	// for the session and hid behind SET LOCAL ROLE passes sqlRoleKept, and
-	// a DB of one's own commits it with nothing read after (sessionRoleBefore).
-	sqlSetSessionRole = `SELECT pg_catalog.set_config('role', $1::pg_catalog.text, false)`
+	// sqlSetSessionRole sets the session's role back to none, not the
+	// transaction's, and the transaction's to $1, the role it had as it
+	// began: a role the callback set for the session and hid behind SET
+	// LOCAL ROLE passes sqlRoleKept, and a DB of one's own commits it with
+	// nothing read after (sessionRoleBefore). The role read as the
+	// transaction began may be one its BeginTx set for it alone, which
+	// PostgreSQL does not tell from the session's, so it stays the
+	// transaction's and ends with it.
+	sqlSetSessionRole = `SELECT pg_catalog.set_config('role', '` + roleNone + `', false),
+       pg_catalog.set_config('role', $1::pg_catalog.text, true)`
+
+	// roleNone is the role setting of a session that set none.
+	roleNone = "none"
 
 	// sqlStateRoleChanged is the SQLSTATE sqlRoleKept fails with: limes's
 	// own class, "LM".
@@ -484,6 +494,12 @@ func callbackFailure(ctx context.Context, tx pgx.Tx, m *callMark, err error) err
 	case txStatusInTransaction:
 		marked, known := stillMarked(ctx, tx, m.xid)
 		if !known && ownTransaction(ctx, tx) {
+			// A connection that reported the transaction open shows the
+			// deadlock aborted another; a DB whose transaction names no
+			// connection is only taken to be open, and may be the call's.
+			if tx.Conn() != nil && isDeadlock(err) {
+				return deadlockOutside{err}
+			}
 			return err
 		}
 		if !known {
@@ -591,7 +607,7 @@ func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
 	return err
 }
 
-// sessionRoleBefore is the session's role as tx began, on a transaction a
+// sessionRoleBefore is the role tx had as it began, on a transaction a
 // DB of one's own began, which commits it with no role read after: nil on a
 // lent connection, which reads the role after COMMIT (deferTx.queueCommit).
 func sessionRoleBefore(tx pgx.Tx) *string {

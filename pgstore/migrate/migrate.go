@@ -145,7 +145,7 @@ const migrationLock int64 = 9628173550095224
 const (
 	sqlLock        = `SELECT pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`
 	sqlUnlock      = `SELECT pg_catalog.pg_advisory_unlock($1::pg_catalog.int8)`
-	sqlReadVersion = `SELECT version FROM ` + versionTable
+	sqlReadVersion = `SELECT version::pg_catalog.int4 FROM ` + versionTable
 	sqlVersionKept = `SELECT pg_catalog.to_regclass($1::pg_catalog.text) IS NOT NULL`
 )
 

@@ -289,3 +289,39 @@ func TestACallerGivingUpAfterTheCheckLeftIsOutcomeUnknown(t *testing.T) {
 		})
 	}
 }
+
+// A deadlock a callback meets on a connection of its own, while the call's
+// transaction stands, fails the call without running it again, even when
+// the callback has made the store's check of its transaction fail: the
+// connection reported the transaction open, so the deadlock aborted
+// another.
+func TestAnOutsideDeadlockIsNotRetriedWhenTheCheckFails(t *testing.T) {
+	f := newTenantFixture(t)
+	cfg := app.Config().Copy()
+	cfg.MaxConns, cfg.MinConns = 1, 0
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	f = fixtureOn(t, f, pool)
+	ctx := WithTenant(t.Context(), f.mine)
+	if err := chargeWith(ctx, f, func(context.Context) error { return nil }); err != nil {
+		t.Fatalf("a charge that prepares the checks: %v", err)
+	}
+	runs := 0
+	err = chargeWith(ctx, f, func(ctx context.Context) error {
+		runs++
+		if err := execEach(ctx, sqlDeallocateAll); err != nil {
+			return err
+		}
+		_, err := app.Exec(ctx, sqlCallbackDeadlock)
+		return err
+	})
+	if !isDeadlock(err) {
+		t.Fatalf("err = %v, want the callback's deadlock", err)
+	}
+	if runs != 1 {
+		t.Errorf("the callback ran %d times, want once", runs)
+	}
+}
