@@ -49,6 +49,13 @@ type deferTx struct {
 	// discarded is lent closed rather than given back as it was: a
 	// callback left the session under another role than it found.
 	discarded bool
+	// consumerFirst is the consumer's hook running (asConsumer) with the
+	// consumer's search path held back: its first statement goes in a
+	// batch after the held statements, not with them, since pgx prepares
+	// every new statement of a batch before the batch runs, and a statement
+	// of the consumer's prepared under the store's pinned path would not
+	// find the consumer's tables.
+	consumerFirst bool
 	// roleAfterCommit is the session's role read after the COMMIT queued
 	// in the last batch, when a callback ran (queueCommit); nil until read.
 	roleAfterCommit *string
@@ -112,6 +119,12 @@ func (t *deferTx) take() []heldStmt {
 // send sends b, if any, after BEGIN when the transaction is not begun yet
 // and after what is held back: results that read theirs first.
 func (t *deferTx) send(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	if t.consumerFirst && b != nil {
+		t.consumerFirst = false
+		if err := t.send(ctx, nil).Close(); err != nil {
+			return closedBatch{err}
+		}
+	}
 	held := t.take()
 	begin := !t.begun()
 	out := &pgx.Batch{}
