@@ -2,6 +2,12 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.7](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.6...pgstore%2Fv0.85.7) (2026-12-01)
+
+### Bug Fixes
+
+* **pgstore:** refuse a version table the migrating role does not own ([3404552](https://github.com/oleg-tkachuk/limes/commit/34045527da8011ba1f86d9b9ac27a7613a9df669))
+
 ## [0.85.6](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.5...pgstore%2Fv0.85.6) (2026-12-01)
 
 ### Bug Fixes
