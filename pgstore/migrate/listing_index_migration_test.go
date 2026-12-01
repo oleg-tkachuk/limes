@@ -58,7 +58,7 @@ func TestMigrationFromBeforeTheListingIndexes(t *testing.T) {
 	if _, err := conn.Exec(ctx, sqlSeedCapability, uuid.New(), root, tenant, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := runMigrations(ctx, conn, m); err != nil {
+	if err := finishMigrations(ctx, conn); err != nil {
 		t.Fatalf("migrate past 014: %v", err)
 	}
 	var valid int

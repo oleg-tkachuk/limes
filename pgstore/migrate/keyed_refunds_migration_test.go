@@ -62,7 +62,7 @@ func TestMigrationToKeyedRefunds(t *testing.T) {
 	if _, err := conn.Exec(ctx, sqlSeedCharge, charge, uuid.New(), tenant); err != nil {
 		t.Fatal(err)
 	}
-	if err := runMigrations(ctx, conn, m); err != nil {
+	if err := finishMigrations(ctx, conn); err != nil {
 		t.Fatalf("migrate past 041: %v", err)
 	}
 	if _, err := conn.Exec(ctx, sqlSetSession, pgschema.SettingAllTenants, pgschema.SettingAllTenantsOn); err != nil {
