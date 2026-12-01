@@ -58,15 +58,19 @@ func restoreSearchPath() heldStmt {
 }
 
 // asConsumer runs hook, the consumer's code, on tx under the consumer's
-// search path, and pins the store's again after it. Both go with the next
-// batch the transaction sends, so a hook that sends nothing costs nothing.
+// search path, and pins the store's again after it. The path is given back
+// in a batch of its own before the hook's first statement, which is then
+// prepared under it (deferTx.consumerFirst); a hook that sends nothing
+// costs nothing, both going with the store's next batch.
 func asConsumer(tx pgx.Tx, hook func() error) error {
 	d, ok := tx.(*deferTx)
 	if !ok {
 		return hook()
 	}
 	d.held = append(d.held, restoreSearchPath())
+	d.consumerFirst = true
 	err := hook()
+	d.consumerFirst = false
 	d.held = append(d.held, pinSearchPath())
 	return err
 }
