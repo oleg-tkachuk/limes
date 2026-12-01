@@ -115,9 +115,7 @@ func (s *UsageStore) commitBump(ctx context.Context, tx pgx.Tx, c *counters, req
 	if onBumped != nil {
 		call = func(ctx context.Context) error { return onBumped(ctx, meter.Bumped{Receipt: receipt}) }
 	}
-	// A bump has no id of its own to mark its transaction with: each call
-	// marks it with one of its own.
-	if err := c.writeThenCall(ctx, tx, now, false, true, uuid.New().String(), call, then); err != nil {
+	if err := c.writeThenCall(ctx, tx, now, false, true, call, then); err != nil {
 		return meter.BumpReceipt{RequestCount: count}, err
 	}
 	return receipt, nil
@@ -492,7 +490,7 @@ func (c *counters) writeCharged(ctx context.Context, tx pgx.Tx, now time.Time, w
 	if onCharged != nil {
 		call = func(ctx context.Context) error { return onCharged(ctx, meter.Charged{Receipt: receipt}) }
 	}
-	return c.writeThenCall(ctx, tx, now, writeTenant, last, receipt.ChargeID.String(), call, then)
+	return c.writeThenCall(ctx, tx, now, writeTenant, last, call, then)
 }
 
 // spend adds spec's amount to every counter in c it is spent on — the

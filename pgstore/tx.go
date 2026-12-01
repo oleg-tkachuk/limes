@@ -299,21 +299,15 @@ const outcomeCheckTimeout = 5 * time.Second
 // back: the one answer that says the call's writes did not commit.
 const xactAborted = "aborted"
 
-// settingCharging marks the transaction a charge's, a bump's or a refund's
-// writes went in, for the rest of it: a transaction the callback ended and began
-// again with SQL of its own does not carry it.
-const settingCharging = "limes.charging"
-
 // settingCallbackRole holds the session's role setting as the callback
 // found it, for the rest of the transaction.
 const settingCallbackRole = "limes.callback_role"
 
 const (
-	// sqlMarkCharge sets settingCharging to $1, and settingCallbackRole to
-	// the session's role, local to the transaction, with the call's writes,
-	// and reads the transaction's id: sent after the writes, it has one.
-	sqlMarkCharge = `SELECT pg_catalog.set_config('` + settingCharging + `', $1, true),
-       pg_catalog.set_config('` + settingCallbackRole + `', pg_catalog.current_setting('role'), true),
+	// sqlMarkCharge sets settingCallbackRole to the session's role, local to
+	// the transaction, with the call's writes, and reads the transaction's
+	// id: sent after the writes, it has one.
+	sqlMarkCharge = `SELECT pg_catalog.set_config('` + settingCallbackRole + `', pg_catalog.current_setting('role'), true),
        pg_catalog.pg_current_xact_id()::pg_catalog.text`
 
 	// sqlCallStatus reads whether the transaction $1, the call's, committed:
@@ -339,11 +333,13 @@ END $$`
 	sqlStateRoleChanged = "LM001"
 
 	// sqlChargeStillOpen fails, dividing by zero, unless the transaction is
-	// still the one sqlMarkCharge marked $1: one that does not fail lets the
-	// COMMIT queued after it commit the call, and one that does aborts it.
-	// The divisor reads a setting, never folded into a constant, so the
-	// statement fails only when it runs.
-	sqlChargeStillOpen = `SELECT 1 OPERATOR(pg_catalog./) (coalesce(pg_catalog.current_setting('` + settingCharging + `', true), '') OPERATOR(pg_catalog.=) $1::pg_catalog.text)::pg_catalog.int4`
+	// still the one whose id sqlMarkCharge read, $1: one that does not fail
+	// lets the COMMIT queued after it commit the call, and one that does
+	// aborts it. A callback's SQL can set a setting, never the transaction's
+	// id, so no transaction it begins passes for the call's. The divisor
+	// reads the id, never folded into a constant, so the statement fails
+	// only when it runs.
+	sqlChargeStillOpen = `SELECT 1 OPERATOR(pg_catalog./) (pg_catalog.pg_current_xact_id()::pg_catalog.text OPERATOR(pg_catalog.=) $1::pg_catalog.text)::pg_catalog.int4`
 
 	// sqlStateDivisionByZero is the SQLSTATE sqlChargeStillOpen fails with.
 	sqlStateDivisionByZero = "22012"
@@ -360,11 +356,11 @@ type callback func(ctx context.Context) error
 // the check that call left the transaction open (endCallback): one round
 // trip more. The order shortens no lock: the counters and the tenant's
 // aggregate are locked before the writes and held to COMMIT either way.
-func (c *counters) writeThenCall(ctx context.Context, tx pgx.Tx, now time.Time, writeTenant, last bool, mark string, call callback, then []heldStmt) error {
+func (c *counters) writeThenCall(ctx context.Context, tx pgx.Tx, now time.Time, writeTenant, last bool, call callback, then []heldStmt) error {
 	if call == nil {
 		return c.writeBatch(ctx, tx, now, writeTenant, last, then)
 	}
-	m := &callMark{id: mark}
+	m := &callMark{}
 	then = append(then, markCallback(tx, m), restoreSearchPath())
 	if err := c.writeBatch(ctx, tx, now, writeTenant, false, then); err != nil {
 		return err
@@ -380,22 +376,21 @@ func (c *counters) writeThenCall(ctx context.Context, tx pgx.Tx, now time.Time, 
 	return endCallback(ctx, tx, m, last)
 }
 
-// callMark is how a call's transaction is known after its callback ran: the
-// mark sqlChargeStillOpen reads back while the transaction is open, and the
-// transaction's id, whose status tells whether SQL of the callback's own
-// committed the call when the transaction it left cannot be read.
+// callMark is how a call's transaction is known after its callback ran:
+// by its id, which sqlChargeStillOpen compares while a transaction is open,
+// and whose status tells whether SQL of the callback's own committed the
+// call when the transaction it left cannot be read.
 type callMark struct {
-	id  string
 	xid string
 }
 
-// markCallback is sqlMarkCharge marking the transaction m.id, its results
-// read into m.xid and into tx's callbackRole: the role the connection must
-// be under when it goes back to its pool.
+// markCallback is sqlMarkCharge, its results read into m.xid and into tx's
+// callbackRole: the role the connection must be under when it goes back to
+// its pool.
 func markCallback(tx pgx.Tx, m *callMark) heldStmt {
-	return heldStmt{sql: sqlMarkCharge, args: []any{m.id}, into: func(br pgx.BatchResults) error {
-		var marked, role string
-		if err := br.QueryRow().Scan(&marked, &role, &m.xid); err != nil {
+	return heldStmt{sql: sqlMarkCharge, into: func(br pgx.BatchResults) error {
+		var role string
+		if err := br.QueryRow().Scan(&role, &m.xid); err != nil {
 			return err
 		}
 		if d, ok := tx.(*deferTx); ok {
@@ -430,7 +425,7 @@ func callbackFailure(ctx context.Context, tx pgx.Tx, m *callMark, err error) err
 	case txStatusIdle:
 		return errs.Errorf("%w: %w: the callback ended it: %w", meter.ErrOutcomeUnknown, ErrChargeTransaction, deadlockOutside{err})
 	case txStatusInTransaction:
-		marked, known := stillMarked(ctx, tx, m.id)
+		marked, known := stillMarked(ctx, tx, m.xid)
 		if !known {
 			return errs.Errorf("%w: %w: whether the callback ended it is not known: %w", meter.ErrOutcomeUnknown, ErrChargeTransaction, deadlockOutside{err})
 		}
@@ -522,7 +517,7 @@ func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
 		return fmt.Errorf("%w: the callback left it failed (status %q)", ErrChargeTransaction, status)
 	}
 	b := &pgx.Batch{}
-	b.Queue(sqlChargeStillOpen, m.id)
+	b.Queue(sqlChargeStillOpen, m.xid)
 	b.Queue(sqlRoleKept)
 	committing := last && queueCommit(tx, b)
 	if !committing {
@@ -548,7 +543,7 @@ func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
 		// The checks never reached the database — the caller gave up before
 		// the batch left — so whose transaction this is was not read: read
 		// it past the cancellation, as callbackFailure does.
-		if marked, known := stillMarkedOnConn(ctx, tx, m.id); !known || !marked {
+		if marked, known := stillMarkedOnConn(ctx, tx, m.xid); !known || !marked {
 			return errs.Errorf("%w: %w: whether the callback ended it is not known: %w", meter.ErrOutcomeUnknown, ErrChargeTransaction, err)
 		}
 	}

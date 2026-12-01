@@ -260,7 +260,7 @@ func (s *UsageStore) refund(ctx context.Context, tx pgx.Tx, c *counters, e ledge
 		}
 	}
 	refunded := heldStmt{sql: sqlRefunded, args: []any{e.ID, int64(amount)}}
-	return c.writeThenCall(ctx, tx, s.clock(), refundTenant, true, e.ID.String(), call, append([]heldStmt{refunded}, then...))
+	return c.writeThenCall(ctx, tx, s.clock(), refundTenant, true, call, append([]heldStmt{refunded}, then...))
 }
 
 const sqlRefunded = `UPDATE limes.charges SET refunded = refunded + $2 WHERE id = $1`

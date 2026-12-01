@@ -184,3 +184,41 @@ func TestACallbackFailingInTheCallsOwnTransactionCountsNothing(t *testing.T) {
 		})
 	}
 }
+
+// sqlReadMark is what the store set on the call's transaction — its mark
+// and the role the callback found — as a callback could read it, and
+// sqlForgeMark sets $1 and $2 as those in the transaction the callback is in.
+const (
+	sqlReadMark = `SELECT coalesce(pg_catalog.current_setting('limes.charging', true), ''),
+       coalesce(pg_catalog.current_setting('limes.callback_role', true), '')`
+	sqlForgeMark = `SELECT pg_catalog.set_config('limes.charging', $1, true),
+       pg_catalog.set_config('limes.callback_role', $2, true)`
+)
+
+// A callback that rolls the call's transaction back, begins another and
+// sets in it what the store marked the call's with, then returns nil, has
+// the call fail as outcome unknown: the call's transaction is known by its
+// id, which no SQL of the callback's sets, not by a setting it can.
+func TestACallbackForgingTheMarkIsOutcomeUnknown(t *testing.T) {
+	for _, c := range callbackCalls {
+		t.Run(c.name, func(t *testing.T) {
+			f := newTenantFixture(t)
+			ctx := WithTenant(t.Context(), f.mine)
+			runs := 0
+			err := c.run(t, f, ctx, func(ctx context.Context) error {
+				runs++
+				tx, _ := TxFrom(ctx)
+				var mark, role string
+				if err := tx.QueryRow(ctx, sqlReadMark).Scan(&mark, &role); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `ROLLBACK; BEGIN`); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, sqlForgeMark, mark, role)
+				return err
+			})
+			checkOutcomeUnknown(t, c.name, err, runs)
+		})
+	}
+}
