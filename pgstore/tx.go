@@ -526,6 +526,12 @@ type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
+// checkExecMode sends the store's check of the call's transaction as an
+// unnamed statement, prepared and run in one round trip: a callback that
+// deallocates the statements pgx keeps, or turns off the setting the
+// simple protocol needs to send arguments, cannot leave it unanswered.
+const checkExecMode = pgx.QueryExecModeExec
+
 // stillMarked reports whether the transaction open on tx is still the one
 // marked mark (sqlChargeStillOpen), and whether the check could tell: one
 // that fails otherwise than finding another leaves it unknown. It runs past
@@ -533,7 +539,14 @@ type execer interface {
 func stillMarked(ctx context.Context, tx execer, mark string) (marked, known bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outcomeCheckTimeout)
 	defer cancel()
-	_, err := tx.Exec(ctx, sqlChargeStillOpen, mark)
+	if d, ok := tx.(*deferTx); ok {
+		// What is held back goes first, on its own: a batch would send the
+		// check in the connection's own mode, through its cache.
+		if err := d.flush(ctx); err != nil {
+			return false, false
+		}
+	}
+	_, err := tx.Exec(ctx, sqlChargeStillOpen, checkExecMode, mark)
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == sqlStateDivisionByZero {
 		return false, true
 	}
