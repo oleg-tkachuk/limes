@@ -1543,8 +1543,12 @@ under your own path, given back for them and pinned again after. Keep your
 own tables in a schema of your own beside it.
 
 **Migrations.** `pgstore/migrate` creates and upgrades the schema; only a
-migration job imports it, so a serving binary links neither the
-migrations nor `tern`.
+migration job imports it, so a serving binary links none of the
+migrations. `migrate.Run` applies the same steps another tool would
+(below), its session's `search_path` pinned to `pg_catalog` from its first
+statement to its last, so no function, operator or type a role creates on
+the owner's path — whether the session, the role or the database sets it —
+stands in for the catalog's in a migration.
 
 - Run `migrate.Run` as the role that owns the schema, and serve as
   another. `migrate.Options.RuntimeRoles` grants the serving roles the
@@ -1577,7 +1581,8 @@ migrations nor `tern`.
   with the migration job.
 - `migrate.Run` holds the advisory lock every `tern` migration takes,
   which is reentrant per session: a consumer migrating with `tern` calls
-  it on the connection its own run holds.
+  it on the connection its own run holds. It refuses a schema a later
+  pgstore migrated, with an error matching `limes.ErrInvalidConfig`.
 - Each transactional migration runs `READ COMMITTED`, whatever the
   defaults. Every migration that builds an index on an existing table
   builds it `CONCURRENTLY` and blocks no writes, so a `migrate.Run` at
@@ -1589,7 +1594,7 @@ migrations nor `tern`.
   more than SELECT on the version table.
 
 **Another migration tool.** Hand it the steps from `pgstore/migrate/ddl`,
-which links no `tern` and no driver (`migrate.Steps`, `migrate.Setup` and
+which links no driver (`migrate.Steps`, `migrate.Setup` and
 `migrate.Grants` are the same values): `ddl.Setup` once; each step's `SQL()`
 in a transaction of its own, or, where `InTransaction` is false, its
 `Statements()` one at a time outside one; then `ddl.Grants`. Never put two

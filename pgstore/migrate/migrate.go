@@ -1,33 +1,25 @@
 // Package migrate creates and upgrades the schema pgstore's stores query.
-// Only a migration job imports it: it carries the migrations and runs them
-// with github.com/jackc/tern, which a binary that only serves never links.
+// Only a migration job imports it: it carries the migrations and runs them,
+// which a binary that only serves never links.
 //
 // Run migrates a database itself. A consumer with a migration tool of its
 // own applies Steps and Grants with that tool instead, from pgstore/migrate/ddl,
-// which holds them without tern.
+// which holds them alone.
 package migrate
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	tern "github.com/jackc/tern/v2/migrate"
 
 	"github.com/oleg-tkachuk/limes/pgstore/internal/pgschema"
 	"github.com/oleg-tkachuk/limes/pgstore/migrate/ddl"
 
 	"github.com/oleg-tkachuk/limes"
 )
-
-// migrationFiles are the migrations ddl carries, under migrationsDir.
-var migrationFiles = ddl.Files()
-
-// migrationsDir is where migrationFiles keeps the migrations.
-const migrationsDir = ddl.MigrationsDir
 
 // The schema and its version table, as pgstore reads them.
 const (
@@ -59,11 +51,17 @@ type Options struct {
 //
 // It holds a session advisory lock while it migrates, so replicas starting
 // together migrate once. The lock is the one every migration run by
-// github.com/jackc/tern takes; it is reentrant within one session, so a
-// consumer migrating with tern runs Run on the connection its own run
-// holds, never on a second one, which would wait on that run for ever. A
-// consumer with another migration tool runs Run before it, or applies Steps
-// with that tool instead.
+// github.com/jackc/tern takes, as earlier versions of Run did; it is
+// reentrant within one session, so a consumer migrating with tern runs Run
+// on the connection its own run holds, never on a second one, which would
+// wait on that run for ever. A consumer with another migration tool runs Run
+// before it, or applies Steps with that tool instead.
+//
+// Run applies Steps as a tool does, its session's search path pinned to the
+// catalog from its first statement to its last and its own path put back
+// after, so no function, operator or type a role creates on the owner's
+// path, whatever sets it — the session, the role, the database — stands in
+// for the catalog's in a migration, in the version record or in the lock.
 //
 // Migration 014, which pgstore v0.31.0 brought, now builds its three indexes
 // CONCURRENTLY, outside a transaction, holding no writes, as every later
@@ -71,7 +69,7 @@ type Options struct {
 // holds none. Its first form, in v0.31.0 and the releases up to the one that
 // changed it, built them with a plain CREATE INDEX, which held writes to
 // limes.capabilities and limes.revocations for some seconds on a million
-// records; a store that ran that one has the indexes, and tern does not run
+// records; a store that ran that one has the indexes, and Run does not run
 // 014 there again.
 //
 // Migration 015 adds limes.capabilities.revoked,
@@ -110,11 +108,11 @@ func runPinned(ctx context.Context, conn *pgx.Conn, opts Options) error {
 	if err := ownSchema(ctx, conn); err != nil {
 		return err
 	}
-	m, err := loadMigrations(ctx, conn)
+	steps, err := ddl.Steps()
 	if err != nil {
-		return err
+		return fmt.Errorf("migrate: %w", err)
 	}
-	if err := runMigrations(ctx, conn, m); err != nil {
+	if err := migrateAllTenants(ctx, conn, func(ctx context.Context) error { return runSteps(ctx, conn, steps) }); err != nil {
 		return err
 	}
 	return grant(ctx, conn, opts.RuntimeRoles)
@@ -138,22 +136,93 @@ func ownSchema(ctx context.Context, conn *pgx.Conn) error {
 	return nil
 }
 
-// loadMigrations is a migrator holding the embedded migrations, as tern
-// renders them. With no conn it only holds them, as a test that holds
-// Steps to tern's reads them.
-func loadMigrations(ctx context.Context, conn *pgx.Conn) (*tern.Migrator, error) {
-	m, err := tern.NewMigrator(ctx, conn, versionTable)
-	if err != nil {
-		return nil, fmt.Errorf("migrate: %w", err)
+// migrationLock is the session advisory lock a run holds while it
+// migrates: github.com/jackc/tern's, so a run of Run and a consumer's run of
+// tern wait on each other.
+const migrationLock int64 = 9628173550095224
+
+// The lock, its release and the version, named in full.
+const (
+	sqlLock        = `SELECT pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`
+	sqlUnlock      = `SELECT pg_catalog.pg_advisory_unlock($1::pg_catalog.int8)`
+	sqlReadVersion = `SELECT version FROM ` + versionTable
+	sqlVersionKept = `SELECT pg_catalog.to_regclass($1::pg_catalog.text) IS NOT NULL`
+)
+
+// unlockTimeout bounds releasing the lock after a run, which goes ahead when
+// the caller's context is done: a session that keeps it would hold every
+// other run off.
+const unlockTimeout = restoreScopeTimeout
+
+// errSchemaAhead is Run finding the schema at a later version than the
+// package's: a later pgstore migrated it, and this one has nothing to run.
+var errSchemaAhead = fmt.Errorf("%w: migrate: the schema is at a later version than this package", limes.ErrInvalidConfig)
+
+// runSteps applies the steps the schema has not had, in order, under the
+// migration lock: each transactional step in a transaction of its own, each
+// other step a statement at a time, as a tool applies them. A schema already
+// at the last step is left without taking the lock.
+func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step) (err error) {
+	if v, ok := schemaVersion(ctx, conn); ok && v == len(steps) {
+		return nil
 	}
-	dir, err := fs.Sub(migrationFiles, migrationsDir)
-	if err != nil {
-		return nil, fmt.Errorf("migrate: %w", err)
+	if _, err := conn.Exec(ctx, sqlLock, migrationLock); err != nil {
+		return fmt.Errorf("take the migration lock: %w", err)
 	}
-	if err := m.LoadMigrations(dir); err != nil {
-		return nil, fmt.Errorf("migrate: load: %w", err)
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
+		defer cancel()
+		if _, uerr := conn.Exec(unlockCtx, sqlUnlock, migrationLock); uerr != nil {
+			_ = conn.Close(unlockCtx)
+			err = errors.Join(err, fmt.Errorf("release the migration lock, connection closed: %w", uerr))
+		}
+	}()
+	if _, err := conn.Exec(ctx, ddl.Setup()); err != nil {
+		return fmt.Errorf("set up the version: %w", err)
 	}
-	return m, nil
+	var v int
+	if err := conn.QueryRow(ctx, sqlReadVersion).Scan(&v); err != nil {
+		return fmt.Errorf("read the version: %w", err)
+	}
+	if v > len(steps) {
+		return fmt.Errorf("%w: at %d, this package's last is %d", errSchemaAhead, v, len(steps))
+	}
+	for _, s := range steps[v:] {
+		if err := applyStep(ctx, conn, s); err != nil {
+			return fmt.Errorf("%s: %w", s.Name, err)
+		}
+	}
+	return nil
+}
+
+// schemaVersion is the schema's version, and whether there is one to read.
+func schemaVersion(ctx context.Context, conn *pgx.Conn) (int, bool) {
+	var kept bool
+	if err := conn.QueryRow(ctx, sqlVersionKept, versionTable).Scan(&kept); err != nil || !kept {
+		return 0, false
+	}
+	var v int
+	if err := conn.QueryRow(ctx, sqlReadVersion).Scan(&v); err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+// applyStep runs s as a tool does: SQL in a transaction of its own, or
+// Statements one at a time outside any.
+func applyStep(ctx context.Context, conn *pgx.Conn, s ddl.Step) error {
+	if s.InTransaction {
+		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, s.SQL())
+			return err
+		})
+	}
+	for _, stmt := range s.Statements() {
+		if _, err := conn.Exec(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // sqlSetSession sets a setting for the rest of the session, and
@@ -162,64 +231,6 @@ const (
 	sqlSetSession = `SELECT pg_catalog.set_config($1, $2, false)`
 	sqlSettingNow = `SELECT coalesce(pg_catalog.current_setting($1, true), '')`
 )
-
-// scopeMigration scopes conn's session to every tenant as a migration
-// starts. A variable so that a test can make it fail.
-var scopeMigration = func(ctx context.Context, conn *pgx.Conn) error {
-	_, err := conn.Exec(ctx, sqlSetSession, pgschema.SettingAllTenants, pgschema.SettingAllTenantsOn)
-	return err
-}
-
-// sqlReadCommitted makes the transaction a migration runs in read committed,
-// whatever the role's, the database's or the session's default: 016 marks a
-// level of records a statement at a time and reads the next level's by the
-// next statement's snapshot, which under repeatable read would miss a child
-// inserted meanwhile. It must be the transaction's first statement.
-const sqlReadCommitted = `SET TRANSACTION ISOLATION LEVEL READ COMMITTED`
-
-// readCommitted runs sqlReadCommitted in the transaction tern has just begun
-// for a migration; one that runs outside a transaction (CONCURRENTLY) has
-// none to set.
-func readCommitted(ctx context.Context, conn *pgx.Conn) error {
-	if conn.PgConn().TxStatus() != pgTxInBlock {
-		return nil
-	}
-	_, err := conn.Exec(ctx, sqlReadCommitted)
-	return err
-}
-
-// pgTxInBlock is the transaction status PostgreSQL reports inside a
-// transaction block ('T').
-const pgTxInBlock = 'T'
-
-// runMigrations runs m's migrations on conn scoped to every tenant, each of
-// them, and read committed: tern resets the session's settings after every
-// migration, so the scope is set again as each one starts. tern runs a migration whatever its
-// OnStart finds, so a scope that cannot be set closes the connection: the
-// migration fails before it runs unscoped, its version is not recorded, and
-// the run ends with the error.
-func runMigrations(ctx context.Context, conn *pgx.Conn, m *tern.Migrator) error {
-	var scopeErr error
-	m.OnStart = func(int32, string, string, string) {
-		if scopeErr != nil {
-			return
-		}
-		if err := readCommitted(ctx, conn); err != nil {
-			scopeErr = fmt.Errorf("migrate: run a migration read committed, connection closed: %w", err)
-			_ = conn.Close(context.WithoutCancel(ctx))
-			return
-		}
-		if err := scopeMigration(ctx, conn); err != nil {
-			scopeErr = fmt.Errorf("migrate: scope a migration to every tenant, connection closed: %w", err)
-			_ = conn.Close(context.WithoutCancel(ctx))
-		}
-	}
-	err := migrateAllTenants(ctx, conn, m.Migrate)
-	if scopeErr != nil {
-		return errors.Join(scopeErr, err)
-	}
-	return err
-}
 
 // restoreScopeTimeout bounds putting the session's scope back after a run,
 // which goes ahead when the caller's context is done: the connection is the
@@ -306,15 +317,15 @@ func grant(ctx context.Context, conn *pgx.Conn, roles []string) error {
 }
 
 // Step is one migration as a consumer's own migration tool applies it, as
-// ddl.Step is, which a program that vendors the SQL imports without tern.
+// ddl.Step is, which a program that vendors the SQL imports alone.
 type Step struct {
-	// Version is the schema's version once the step has run: tern's
-	// numbering, from one without a gap.
+	// Version is the schema's version once the step has run, numbered from
+	// one without a gap.
 	Version int
 	// Name is the migration's file name, such as "001_records.sql".
 	Name string
-	// Migration is the migration's SQL as tern renders and Run runs it.
-	// Apply SQL or Statements rather than this.
+	// Migration is the migration's SQL as its file holds it. Apply SQL or
+	// Statements rather than this.
 	Migration string
 	// InTransaction says how to run the step: SQL as one transaction of its
 	// own; or, when false, Statements a statement at a time outside any
@@ -333,7 +344,7 @@ func (s Step) Statements() []string { return ddl.Step(s).Statements() }
 func Setup() string { return ddl.Setup() }
 
 // Steps are the migrations Run runs, in order, for a consumer's own
-// migration tool to apply: ddl.Steps, the same migrations tern loads.
+// migration tool to apply: ddl.Steps.
 func Steps() ([]Step, error) {
 	steps, err := ddl.Steps()
 	if err != nil {

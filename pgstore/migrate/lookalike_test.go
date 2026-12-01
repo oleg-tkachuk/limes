@@ -1,19 +1,26 @@
 package migrate
 
 import (
+	"context"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
-// lookalikeSchema holds functions and operators named as the catalog's that
-// a migration, tern or Run itself calls, each failing, so that a statement
-// that resolves one fails the run.
+// lookalikeSchema holds functions, operators and a type named as the
+// catalog's that a migration, the version record or Run itself calls, each
+// failing when it runs, so that a statement that resolves one fails the run.
 const lookalikeSchema = "migrate_lookalike"
 
-// lookalikePath is a session search path with lookalikeSchema before
-// pg_catalog.
+// lookalikePath is a search path with lookalikeSchema before pg_catalog.
 const lookalikePath = lookalikeSchema + ", pg_catalog, public"
 
-// sqlCreateLookalike creates lookalikeSchema in the connection's database.
+// sqlCreateLookalike creates lookalikeSchema in the connection's database:
+// look-alikes of what Run and the steps name — set_config, current_setting,
+// pg_get_userbyid, the comparison of names and texts, the advisory lock and
+// its release in the catalog's signature and in an overload a parameter of
+// unknown type prefers, the bigint-against-integer comparison the
+// migrations' CHECK constraints use, and the version column's type.
 const sqlCreateLookalike = `
 CREATE SCHEMA ` + lookalikeSchema + `;
 CREATE FUNCTION ` + lookalikeSchema + `.set_config(text, text, boolean) RETURNS text
@@ -27,23 +34,87 @@ CREATE FUNCTION ` + lookalikeSchema + `.eq_text(text, text) RETURNS boolean
 CREATE OPERATOR ` + lookalikeSchema + `.= (LEFTARG = text, RIGHTARG = text, FUNCTION = ` + lookalikeSchema + `.eq_text);
 CREATE FUNCTION ` + lookalikeSchema + `.eq_name(name, name) RETURNS boolean
   LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'look-alike = (name, name)'; END $$;
-CREATE OPERATOR ` + lookalikeSchema + `.= (LEFTARG = name, RIGHTARG = name, FUNCTION = ` + lookalikeSchema + `.eq_name);`
+CREATE OPERATOR ` + lookalikeSchema + `.= (LEFTARG = name, RIGHTARG = name, FUNCTION = ` + lookalikeSchema + `.eq_name);
+CREATE FUNCTION ` + lookalikeSchema + `.ge_bigint_int(bigint, integer) RETURNS boolean
+  LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'look-alike >= (bigint, integer)'; END $$;
+CREATE OPERATOR ` + lookalikeSchema + `.>= (LEFTARG = bigint, RIGHTARG = integer, FUNCTION = ` + lookalikeSchema + `.ge_bigint_int);
+CREATE FUNCTION ` + lookalikeSchema + `.pg_advisory_lock(bigint) RETURNS void
+  LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'look-alike pg_advisory_lock(bigint)'; END $$;
+CREATE FUNCTION ` + lookalikeSchema + `.pg_advisory_unlock(bigint) RETURNS boolean
+  LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'look-alike pg_advisory_unlock(bigint)'; END $$;
+CREATE FUNCTION ` + lookalikeSchema + `.pg_advisory_unlock(text) RETURNS boolean
+  LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'look-alike pg_advisory_unlock(text)'; END $$;
+CREATE FUNCTION ` + lookalikeSchema + `.refuse_int4(pg_catalog.int4) RETURNS boolean
+  LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'look-alike int4'; END $$;
+CREATE DOMAIN ` + lookalikeSchema + `.int4 AS pg_catalog.int4 CHECK (` + lookalikeSchema + `.refuse_int4(VALUE));`
+
+// sqlDropLookalikeAlone drops each look-alike on its own, refusing when an
+// object of the store depends on it: a constraint bound to the look-alike
+// comparison, or a column of the look-alike type.
+var sqlDropLookalikeAlone = []string{
+	`DROP OPERATOR ` + lookalikeSchema + `.>= (bigint, integer) RESTRICT`,
+	`DROP OPERATOR ` + lookalikeSchema + `.= (text, text) RESTRICT`,
+	`DROP OPERATOR ` + lookalikeSchema + `.= (name, name) RESTRICT`,
+	`DROP DOMAIN ` + lookalikeSchema + `.int4 RESTRICT`,
+}
 
 // sqlSearchPath reads the session's search path, named in full.
 const sqlSearchPath = `SELECT pg_catalog.current_setting('search_path')`
 
-// Run resolves the catalog's names whatever path the owner's session has:
-// it migrates under a path with look-alikes before pg_catalog, none of them
-// runs, and the session's own path is back after.
-func TestMigrateResolvesNoLookalike(t *testing.T) {
-	conn := freshConn(t)
+// sqlSetDatabasePath makes lookalikePath the database's own default, the
+// value every new session of it starts with and RESET ALL returns to.
+const sqlSetDatabasePath = `ALTER DATABASE ` + freshDatabase + ` SET search_path TO ` + lookalikePath
+
+// lookalikeDatabase is a fresh database holding the look-alikes, with
+// lookalikePath its default search path, and a new connection to it as its
+// owner, which starts on that path.
+func lookalikeDatabase(t *testing.T) *pgx.Conn {
+	t.Helper()
 	ctx := t.Context()
-	if _, err := conn.Exec(ctx, sqlCreateLookalike); err != nil {
-		t.Fatalf("create the look-alikes: %v", err)
+	setup := freshConn(t)
+	for _, stmt := range []string{sqlCreateLookalike, sqlSetDatabasePath} {
+		if _, err := setup.Exec(ctx, stmt); err != nil {
+			t.Fatalf("set up the look-alikes: %v", err)
+		}
 	}
-	if _, err := conn.Exec(ctx, "SET search_path TO "+lookalikePath); err != nil {
+	cfg, err := pgx.ParseConfig(ownerDSN)
+	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Database = freshDatabase
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	var path string
+	if err := conn.QueryRow(ctx, sqlSearchPath).Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	if path != lookalikePath {
+		t.Fatalf("a new session's search path = %q, want the database's %q", path, lookalikePath)
+	}
+	return conn
+}
+
+// checkNothingBoundToLookalikes fails t when an object of the store depends
+// on a look-alike, which dropping it alone then refuses.
+func checkNothingBoundToLookalikes(t *testing.T, conn *pgx.Conn) {
+	t.Helper()
+	for _, stmt := range sqlDropLookalikeAlone {
+		if _, err := conn.Exec(t.Context(), stmt); err != nil {
+			t.Errorf("a store object depends on a look-alike: %s: %v", stmt, err)
+		}
+	}
+}
+
+// Run resolves the catalog's names whatever path the owner's database
+// gives its sessions, through every migration and the lock around them:
+// on a fresh install none of the look-alikes runs or is bound into the
+// schema, and the session's own path is back after.
+func TestMigrateResolvesNoLookalike(t *testing.T) {
+	conn := lookalikeDatabase(t)
+	ctx := t.Context()
 	if err := Run(ctx, conn, Options{}); err != nil {
 		t.Fatalf("Migrate on a look-alike path: %v", err)
 	}
@@ -54,20 +125,35 @@ func TestMigrateResolvesNoLookalike(t *testing.T) {
 	if path != lookalikePath {
 		t.Errorf("the session's search path after Migrate = %q, want %q back", path, lookalikePath)
 	}
+	checkNothingBoundToLookalikes(t, conn)
+}
+
+// Run taking over a schema a tool built part of resolves no look-alike
+// either, through the migrations it applies after the tool's.
+func TestMigrateUpgradeResolvesNoLookalike(t *testing.T) {
+	conn := lookalikeDatabase(t)
+	ctx := t.Context()
+	steps, err := Steps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, Setup()); err != nil {
+		t.Fatalf("Setup on a look-alike path: %v", err)
+	}
+	applySteps(t, conn, steps[:halfway])
+	if err := Run(ctx, conn, Options{}); err != nil {
+		t.Fatalf("Migrate after %d steps on a look-alike path: %v", halfway, err)
+	}
+	checkNothingBoundToLookalikes(t, conn)
 }
 
 // A tool that applies Setup and the steps on a session with look-alikes
 // before pg_catalog builds the schema as Run does: each step pins its own
-// transaction's path, and Setup names the catalog's in full.
+// transaction's path, and Setup names the catalog's in full, its version
+// column's type among them.
 func TestStepsResolveNoLookalike(t *testing.T) {
-	conn := freshConn(t)
+	conn := lookalikeDatabase(t)
 	ctx := t.Context()
-	if _, err := conn.Exec(ctx, sqlCreateLookalike); err != nil {
-		t.Fatalf("create the look-alikes: %v", err)
-	}
-	if _, err := conn.Exec(ctx, "SET search_path TO "+lookalikePath); err != nil {
-		t.Fatal(err)
-	}
 	steps, err := Steps()
 	if err != nil {
 		t.Fatal(err)
@@ -76,4 +162,5 @@ func TestStepsResolveNoLookalike(t *testing.T) {
 		t.Fatalf("Setup on a look-alike path: %v", err)
 	}
 	applySteps(t, conn, steps)
+	checkNothingBoundToLookalikes(t, conn)
 }
