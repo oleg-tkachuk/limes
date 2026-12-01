@@ -2,6 +2,16 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.6](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.5...pgstore%2Fv0.85.6) (2026-12-01)
+
+### Bug Fixes
+
+* **pgstore:** guard the version column before any version read or write ([3ffb9f2](https://github.com/oleg-tkachuk/limes/commit/3ffb9f2be2cb9ff825be82b5bfaa03d8634f3177))
+* **pgstore:** name the oid casts in full and check every cast type ([fbba8a7](https://github.com/oleg-tkachuk/limes/commit/fbba8a70766bb18681e1ab016a9a2c05135a2e26))
+* **pgstore:** prepare a connection's statements afresh after one is lost ([8316db1](https://github.com/oleg-tkachuk/limes/commit/8316db1c658a7821747b98c3008426f34b739020))
+* **pgstore:** send the callback check as an unnamed statement ([7836129](https://github.com/oleg-tkachuk/limes/commit/7836129c27b2ed826fa13d790e17de2e74243e27))
+* **pgstore:** take the migration lock first and without a snapshot ([48576b6](https://github.com/oleg-tkachuk/limes/commit/48576b62323dfe483863f792843e8286d9edf4fa))
+
 ## [0.85.5](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.4...pgstore%2Fv0.85.5) (2026-12-01)
 
 ### Bug Fixes
