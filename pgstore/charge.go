@@ -859,8 +859,13 @@ func keyConflict(err error, key uniqueKey, id uuid.UUID) error {
 
 // keyViolated reports whether err is a unique violation of key, the store's
 // own: a constraint of the same name on a table of the consumer's, which a
-// callback writes, is not.
+// callback writes, is not; nor is one under an outcome already unknown — a
+// callback that committed the call and then met it — which says more than
+// a conflict that changed nothing, and is answered as it is.
 func keyViolated(err error, key uniqueKey) bool {
+	if errors.Is(err, meter.ErrOutcomeUnknown) {
+		return false
+	}
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == uniqueViolation &&
 		pgErr.SchemaName == schema && pgErr.TableName == key.table && pgErr.ConstraintName == key.constraint

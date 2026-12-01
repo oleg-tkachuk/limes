@@ -203,12 +203,10 @@ func (p priorRefund) answer(req meter.RefundRequest, receipt meter.RefundReceipt
 }
 
 // refundKeyConflict is err, the error of a write that recorded a keyed
-// refund, as ErrRefundConflict when the refund's id is another tenant's:
-// a violation of limes.refunds' own key, never one of the same name on a
-// table of the consumer's that onRefunded writes, and never an outcome
-// already unknown, which says more than a conflict that changed nothing.
+// refund, as ErrRefundConflict when the refund's id is another tenant's: a
+// violation of limes.refunds' own key (keyViolated).
 func refundKeyConflict(err error, id uuid.UUID) error {
-	if errors.Is(err, meter.ErrOutcomeUnknown) || !keyViolated(err, refundKey) {
+	if !keyViolated(err, refundKey) {
 		return err
 	}
 	return fmt.Errorf("%w: %s", meter.ErrRefundConflict, id)
