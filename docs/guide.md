@@ -1560,6 +1560,8 @@ stands in for the catalog's in a migration.
   each table with its old owner, and `migrate.Run` refuses, with
   `ErrSchemaOwner`, a version table it does not own or one that carries a
   policy, trigger or rule, whose code would run as the role migrating.
+  Ownership is the role's own, not its groups': a member of the owning
+  role migrates after `SET ROLE` to it.
 - The policies bind the owner too (`FORCE ROW LEVEL SECURITY`), and
   `migrate.Run` scopes each migration to every tenant. But the owner may
   turn them off, and a superuser or a `BYPASSRLS` role is never bound, so
@@ -1605,12 +1607,15 @@ in a transaction of its own, or, where `InTransaction` is false, its
 `Statements()` one at a time outside one; then `ddl.Grants`. Never put two
 transactional steps in one transaction: each opens by setting `READ
 COMMITTED`, which PostgreSQL takes only as a transaction's first statement.
-Each step scopes itself as `migrate.Run` would, first checks the version
-column's type (a domain over `int4` is rebound to it, any other type than
-`pg_catalog.int4` refused unread), and records its version in
-`limes.schema_version`, so `CheckSchema` reads it and `migrate.Run` can take
-over. A tool that applies files (Atlas, golang-migrate, Flyway) gets them
-written out once per pgstore upgrade, and checked in:
+Each step scopes itself as `migrate.Run` would, first refuses a schema or
+version table the role applying it does not own, or a version table that
+carries a policy, trigger or rule (SQLSTATE `LM003`), then checks the
+version column's type (a domain over `int4` is rebound to it, any other type
+than `pg_catalog.int4` refused unread, SQLSTATE `LM002`), and records its
+version in `limes.schema_version`, so `CheckSchema` reads it and
+`migrate.Run` can take over. `ddl.Setup` begins with the same checks. A tool
+that applies files (Atlas, Flyway) gets them written out once per pgstore
+upgrade, and checked in:
 
 ```go
 steps, err := ddl.Steps()
@@ -1626,6 +1631,17 @@ for _, s := range steps {
 }
 grants, err := ddl.Grants([]string{"app"}) // last, one transaction
 ```
+
+Write every file again on each upgrade: a pgstore release may change the
+text of a step already applied (the checks each begins with), and a fresh
+database should get the current text. The tool then sees an applied file
+changed: Flyway refuses to migrate until `flyway repair`, and Atlas until
+`atlas migrate hash` rewrites `atlas.sum`. golang-migrate cannot apply these
+files: it sends a file as one string, which PostgreSQL runs as one
+transaction, so a non-transactional step fails (SQLSTATE `25001`), and its
+`x-multi-statement` mode splits at every `;`, cutting the dollar-quoted body
+each step begins with. Use `migrate.Run` there, or a tool that sends
+`Statements()` one at a time.
 
 Every statement ends with `;`. A vendored copy falls behind when a pgstore
 upgrade brings a step: compare the files with `ddl.Steps()` in a test of

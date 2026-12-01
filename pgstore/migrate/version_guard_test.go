@@ -362,15 +362,13 @@ var sqlArmVersionTable = []string{
 	`GRANT SELECT, INSERT, UPDATE ON ` + versionTable + ` TO PUBLIC`,
 }
 
-// handOver builds the store as formerRole, arms the version table, and
-// gives the schema to newRole, as an operator changing the migrating role
-// does; behind leaves one step to apply. It returns the database's owner
-// connection, set to newRole.
-func handOver(t *testing.T, behind bool) *pgx.Conn {
+// migratingRoles creates roles on conn's database, each NOSUPERUSER
+// NOBYPASSRLS with CREATE on the database and on public, as a role that
+// migrates the store has, and drops them and what they own after t.
+func migratingRoles(t *testing.T, conn *pgx.Conn, roles ...string) {
 	t.Helper()
-	conn := planterDatabase(t)
 	ctx := t.Context()
-	for _, r := range []string{formerRole, newRole} {
+	for _, r := range roles {
 		role := pgx.Identifier{r}.Sanitize()
 		t.Cleanup(func() {
 			_, _ = conn.Exec(context.Background(), "RESET ROLE")
@@ -384,6 +382,17 @@ func handOver(t *testing.T, behind bool) *pgx.Conn {
 			}
 		}
 	}
+}
+
+// handOver builds the store as formerRole, arms the version table, and
+// gives the schema to newRole, as an operator changing the migrating role
+// does; behind leaves one step to apply. It returns the database's owner
+// connection, set to newRole.
+func handOver(t *testing.T, behind bool) *pgx.Conn {
+	t.Helper()
+	conn := planterDatabase(t)
+	ctx := t.Context()
+	migratingRoles(t, conn, formerRole, newRole)
 	if _, err := conn.Exec(ctx, "SET ROLE "+formerRole); err != nil {
 		t.Fatal(err)
 	}
