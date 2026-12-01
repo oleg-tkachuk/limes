@@ -2,6 +2,16 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.3](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.2...pgstore%2Fv0.85.3) (2026-12-01)
+
+### Bug Fixes
+
+* **pgstore:** close a connection whose callback ended the call's transaction ([e8850de](https://github.com/oleg-tkachuk/limes/commit/e8850deddd39894c2a464c09d1487b86f2d2cfb1))
+* **pgstore:** keep an unknown outcome over a key conflict ([caaf9cc](https://github.com/oleg-tkachuk/limes/commit/caaf9cc03f1cbf24ed45d28f3df9a6fcf56192cb))
+* **pgstore:** know the call's transaction by its id after a callback ([2e4fec7](https://github.com/oleg-tkachuk/limes/commit/2e4fec7bbcdfd921674929153be3c01f82fd2ecd))
+* **pgstore:** pin the search path while migrating ([a0155a1](https://github.com/oleg-tkachuk/limes/commit/a0155a15ba26ee4a8bf91c59b1ac657e4925496c))
+* **pgstore:** read a callback's transaction status through a Tx with no connection ([bfe5da3](https://github.com/oleg-tkachuk/limes/commit/bfe5da3d02c13832dbdfe2ec9dc7ba4839235972))
+
 ## [0.85.2](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.1...pgstore%2Fv0.85.2) (2026-12-01)
 
 ### Bug Fixes
