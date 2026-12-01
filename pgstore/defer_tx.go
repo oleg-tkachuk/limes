@@ -46,6 +46,11 @@ type deferTx struct {
 	// ran on the transaction (markCallback): lent goes back to its pool
 	// only under it.
 	callbackRole *string
+	// sessionRole is the session's role as the transaction began, read
+	// before the consumer's Scope, which may set one for the transaction,
+	// on a transaction a DB of one's own began (lent nil): a callback's
+	// session role is set back to it before COMMIT (endCallback).
+	sessionRole *string
 	// discarded is lent closed rather than given back as it was: a
 	// callback left the session under another role than it found, or ended
 	// the transaction with SQL of its own (callbackEnded).
@@ -71,6 +76,19 @@ type deferTx struct {
 
 // sqlSessionRole reads the session's role setting.
 const sqlSessionRole = `SELECT pg_catalog.current_setting('role')`
+
+// readSessionRole is sqlSessionRole as a statement held back for the
+// transaction's first batch, read into t.sessionRole.
+func (t *deferTx) readSessionRole() heldStmt {
+	return heldStmt{sql: sqlSessionRole, into: func(br pgx.BatchResults) error {
+		var role string
+		if err := br.QueryRow().Scan(&role); err != nil {
+			return err
+		}
+		t.sessionRole = &role
+		return nil
+	}}
+}
 
 // heldStmt is one statement a scope executed, not sent yet.
 type heldStmt struct {
@@ -155,18 +173,25 @@ func (t *deferTx) send(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	if t.commitQueued {
 		t.ended = true
 	}
-	return &drainedResults{BatchResults: br, begin: begin, held: len(held)}
+	return &drainedResults{BatchResults: br, begin: begin, held: held}
 }
 
-// drainHeld reads the results of BEGIN, when begin, and of n held-back
-// statements from br: BEGIN's error, or the scope's if one failed.
-func drainHeld(br pgx.BatchResults, begin bool, n int) error {
+// drainHeld reads the results of BEGIN, when begin, and of the held-back
+// statements from br, each by its into when it has one: BEGIN's error, or
+// the scope's if one failed.
+func drainHeld(br pgx.BatchResults, begin bool, held []heldStmt) error {
 	if begin {
 		if _, err := br.Exec(); err != nil {
 			return errBegin(err)
 		}
 	}
-	for range n {
+	for _, h := range held {
+		if h.into != nil {
+			if err := h.into(br); err != nil {
+				return errScope(err)
+			}
+			continue
+		}
 		if _, err := br.Exec(); err != nil {
 			return errScope(err)
 		}
@@ -506,16 +531,16 @@ func (r errRow) Scan(...any) error { return r.err }
 type drainedResults struct {
 	pgx.BatchResults
 	begin bool
-	held  int
+	held  []heldStmt
 	err   error
 }
 
 // ready reads BEGIN's and the held statements' results the first time it
 // is called.
 func (d *drainedResults) ready() error {
-	if d.begin || d.held > 0 {
+	if d.begin || len(d.held) > 0 {
 		d.err = drainHeld(d.BatchResults, d.begin, d.held)
-		d.begin, d.held = false, 0
+		d.begin, d.held = false, nil
 	}
 	return d.err
 }

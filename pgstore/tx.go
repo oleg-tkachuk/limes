@@ -61,7 +61,10 @@ var ErrChargeTransaction = fmt.Errorf("%w: pgstore: the transaction a callback r
 // statements after it would run under that role, and a SET ROLE,
 // committed, would outlast the call on the pooled connection. That holds
 // for SET LOCAL ROLE as for SET ROLE; a callback that sets a role for its
-// own statements sets it back before it returns. One that sets it
+// own statements sets it back before it returns. A session role hidden
+// behind SET LOCAL ROLE outlasts no call either: a lent connection is
+// closed, and on a DB of your own the session's role is set back to the one
+// it had as the call's transaction began. One that sets it
 // where no ROLLBACK reaches — around a COMMIT or ROLLBACK of its own — has
 // the connection closed rather than given back under that role; on a
 // Config.DB that is a *pgx.Conn the store is then store_unavailable until
@@ -333,6 +336,12 @@ const (
   END IF;
 END $$`
 
+	// sqlSetSessionRole sets the session's role, not the transaction's, to
+	// $1, the one it had as the transaction began: a role the callback set
+	// for the session and hid behind SET LOCAL ROLE passes sqlRoleKept, and
+	// a DB of one's own commits it with nothing read after (sessionRoleBefore).
+	sqlSetSessionRole = `SELECT pg_catalog.set_config('role', $1::pg_catalog.text, false)`
+
 	// sqlStateRoleChanged is the SQLSTATE sqlRoleKept fails with: limes's
 	// own class, "LM".
 	sqlStateRoleChanged = "LM001"
@@ -538,6 +547,9 @@ func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
 	b.Queue(sqlChargeStillOpen, m.xid)
 	b.Queue(sqlSetCallbackRole, m.role)
 	b.Queue(sqlRoleKept)
+	if role := sessionRoleBefore(tx); role != nil {
+		b.Queue(sqlSetSessionRole, *role)
+	}
 	committing := last && queueCommit(tx, b)
 	if !committing {
 		// The store's statements may follow: pinned again, after the
@@ -573,6 +585,17 @@ func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
 		return commitOutcome(tx, err)
 	}
 	return err
+}
+
+// sessionRoleBefore is the session's role as tx began, on a transaction a
+// DB of one's own began, which commits it with no role read after: nil on a
+// lent connection, which reads the role after COMMIT (deferTx.queueCommit).
+func sessionRoleBefore(tx pgx.Tx) *string {
+	d, ok := tx.(*deferTx)
+	if !ok || d.lent != nil {
+		return nil
+	}
+	return d.sessionRole
 }
 
 // stillMarkedOnConn is stillMarked on the connection tx is open on: a
