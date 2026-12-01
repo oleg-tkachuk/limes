@@ -2,6 +2,12 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.2](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.1...pgstore%2Fv0.85.2) (2026-12-01)
+
+### Bug Fixes
+
+* **pgstore:** give a hook the consumer's search path before its first statement is prepared ([43aa8c3](https://github.com/oleg-tkachuk/limes/commit/43aa8c3bc1193a3a072fb6f4123bae2c3218289d))
+
 ## [0.85.1](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.0...pgstore%2Fv0.85.1) (2026-11-30)
 
 ### Bug Fixes
