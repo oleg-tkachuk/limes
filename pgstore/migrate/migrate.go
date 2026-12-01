@@ -50,9 +50,12 @@ type Options struct {
 // its tables.
 //
 // It holds a session advisory lock while it migrates, so replicas starting
-// together migrate once. The lock is the one every migration run by
-// github.com/jackc/tern takes, as earlier versions of Run did; it is
-// reentrant within one session, so a consumer migrating with tern runs Run
+// together migrate once, and creates nothing before it holds it. The lock is
+// the one every migration run by github.com/jackc/tern takes, as earlier
+// versions of Run did. Run asks for it again after a pause rather than
+// waiting on it in a statement, which would hold a snapshot that a
+// concurrent index build under the lock waits on: the two would deadlock.
+// It is reentrant within one session, so a consumer migrating with tern runs Run
 // on the connection its own run holds, never on a second one, which would
 // wait on that run for ever. A consumer with another migration tool runs Run
 // before it, or applies Steps with that tool instead.
@@ -105,9 +108,6 @@ func Run(ctx context.Context, conn *pgx.Conn, opts Options) error {
 
 // runPinned is Run on conn, its search path pinned.
 func runPinned(ctx context.Context, conn *pgx.Conn, opts Options) error {
-	if err := ownSchema(ctx, conn); err != nil {
-		return err
-	}
 	steps, err := ddl.Steps()
 	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
@@ -119,16 +119,27 @@ func runPinned(ctx context.Context, conn *pgx.Conn, opts Options) error {
 }
 
 // ownSchema creates the store's schema, which the version table lives in,
-// so it comes first; and refuses one of its name made earlier by another
-// role, which is that role's to change: it could drop or replace the tables
-// and policies Run puts in it.
+// so it comes first under the lock; and refuses one of its name made by
+// another role (notOthers).
 func ownSchema(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS "+pgx.Identifier{schema}.Sanitize()); err != nil {
-		return fmt.Errorf("migrate: create schema: %w", err)
+		return fmt.Errorf("create schema: %w", err)
 	}
+	return notOthers(ctx, conn)
+}
+
+// notOthers refuses a schema of the store's name made by another role,
+// which is that role's to change: it could drop or replace the tables and
+// policies Run puts in it, or put a view in place of the version table that
+// Run reads. No such schema yet is none of another's.
+func notOthers(ctx context.Context, conn *pgx.Conn) error {
 	var owned bool
-	if err := conn.QueryRow(ctx, sqlSchemaOwned, schema).Scan(&owned); err != nil {
-		return fmt.Errorf("migrate: schema owner: %w", err)
+	err := conn.QueryRow(ctx, sqlSchemaOwned, schema).Scan(&owned)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("schema owner: %w", err)
 	}
 	if !owned {
 		return fmt.Errorf("%w: %s is owned by another role than the one migrating", ErrSchemaOwner, schema)
@@ -143,10 +154,18 @@ const migrationLock int64 = 9628173550095224
 
 // The lock, its release and the version, named in full.
 const (
-	sqlLock        = `SELECT pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`
+	sqlTryLock     = `SELECT pg_catalog.pg_try_advisory_lock($1::pg_catalog.int8)`
 	sqlUnlock      = `SELECT pg_catalog.pg_advisory_unlock($1::pg_catalog.int8)`
 	sqlReadVersion = `SELECT version::pg_catalog.int4 FROM ` + versionTable
 	sqlVersionKept = `SELECT pg_catalog.to_regclass($1::pg_catalog.text) IS NOT NULL`
+)
+
+// A run that finds the lock held asks again after lockRetryFirst, the pause
+// doubling up to lockRetryMax: between asks it runs no statement, so it holds
+// no snapshot a concurrent index build waits on.
+const (
+	lockRetryFirst = 10 * time.Millisecond
+	lockRetryMax   = time.Second
 )
 
 // unlockTimeout bounds releasing the lock after a run, which goes ahead when
@@ -161,12 +180,16 @@ var errSchemaAhead = fmt.Errorf("%w: migrate: the schema is at a later version t
 // runSteps applies the steps the schema has not had, in order, under the
 // migration lock: each transactional step in a transaction of its own, each
 // other step a statement at a time, as a tool applies them. A schema already
-// at the last step is left without taking the lock.
+// at the last step is left without taking the lock; nothing is created
+// before it is held.
 func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step) (err error) {
+	if err := notOthers(ctx, conn); err != nil {
+		return err
+	}
 	if v, ok := schemaVersion(ctx, conn); ok && v == len(steps) {
 		return nil
 	}
-	if _, err := conn.Exec(ctx, sqlLock, migrationLock); err != nil {
+	if err := takeLock(ctx, conn); err != nil {
 		return fmt.Errorf("take the migration lock: %w", err)
 	}
 	defer func() {
@@ -177,6 +200,9 @@ func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step) (err error)
 			err = errors.Join(err, fmt.Errorf("release the migration lock, connection closed: %w", uerr))
 		}
 	}()
+	if err := ownSchema(ctx, conn); err != nil {
+		return err
+	}
 	if _, err := conn.Exec(ctx, ddl.Setup()); err != nil {
 		return fmt.Errorf("set up the version: %w", err)
 	}
@@ -193,6 +219,29 @@ func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step) (err error)
 		}
 	}
 	return nil
+}
+
+// takeLock takes the migration lock, asking again after a pause while
+// another session holds it, until ctx ends.
+func takeLock(ctx context.Context, conn *pgx.Conn) error {
+	pause := lockRetryFirst
+	for {
+		var held bool
+		if err := conn.QueryRow(ctx, sqlTryLock, migrationLock).Scan(&held); err != nil {
+			return err
+		}
+		if held {
+			return nil
+		}
+		timer := time.NewTimer(pause)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		pause = min(2*pause, lockRetryMax)
+	}
 }
 
 // schemaVersion is the schema's version, and whether there is one to read.
