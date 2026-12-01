@@ -3024,9 +3024,9 @@ SettleLease implements meter.Leaser, in one transaction scoped to the subject's 
 
 `import "github.com/oleg-tkachuk/limes/pgstore/migrate"`
 
-Package migrate creates and upgrades the schema pgstore's stores query. Only a migration job imports it: it carries the migrations and runs them with github.com/jackc/tern, which a binary that only serves never links.
+Package migrate creates and upgrades the schema pgstore's stores query. Only a migration job imports it: it carries the migrations and runs them, which a binary that only serves never links.
 
-Run migrates a database itself. A consumer with a migration tool of its own applies Steps and Grants with that tool instead, from pgstore/migrate/ddl, which holds them without tern.
+Run migrates a database itself. A consumer with a migration tool of its own applies Steps and Grants with that tool instead, from pgstore/migrate/ddl, which holds them alone.
 
 <a id="migrate.ErrSchemaOwner"></a>
 
@@ -3060,9 +3060,11 @@ func Run(ctx context.Context, conn *pgx.Conn, opts Options) error
 
 Run brings the store's schema up to the one this version of the package queries, running each migration not yet applied in order, then grants the runtime roles opts names. It refuses a nil conn with limes.ErrInvalidRequest, and a schema of its name owned by another role with ErrSchemaOwner. Run it before the stores serve, as the role that owns the schema, and before any migration of the consumer's that refers to its tables.
 
-It holds a session advisory lock while it migrates, so replicas starting together migrate once. The lock is the one every migration run by github.com/jackc/tern takes; it is reentrant within one session, so a consumer migrating with tern runs Run on the connection its own run holds, never on a second one, which would wait on that run for ever. A consumer with another migration tool runs Run before it, or applies Steps with that tool instead.
+It holds a session advisory lock while it migrates, so replicas starting together migrate once. The lock is the one every migration run by github.com/jackc/tern takes, as earlier versions of Run did; it is reentrant within one session, so a consumer migrating with tern runs Run on the connection its own run holds, never on a second one, which would wait on that run for ever. A consumer with another migration tool runs Run before it, or applies Steps with that tool instead.
 
-Migration 014, which pgstore v0.31.0 brought, now builds its three indexes CONCURRENTLY, outside a transaction, holding no writes, as every later migration that indexes an existing table does, so a Run at startup holds none. Its first form, in v0.31.0 and the releases up to the one that changed it, built them with a plain CREATE INDEX, which held writes to limes.capabilities and limes.revocations for some seconds on a million records; a store that ran that one has the indexes, and tern does not run 014 there again.
+Run applies Steps as a tool does, its session's search path pinned to the catalog from its first statement to its last and its own path put back after, so no function, operator or type a role creates on the owner's path, whatever sets it — the session, the role, the database — stands in for the catalog's in a migration, in the version record or in the lock.
+
+Migration 014, which pgstore v0.31.0 brought, now builds its three indexes CONCURRENTLY, outside a transaction, holding no writes, as every later migration that indexes an existing table does, so a Run at startup holds none. Its first form, in v0.31.0 and the releases up to the one that changed it, built them with a plain CREATE INDEX, which held writes to limes.capabilities and limes.revocations for some seconds on a million records; a store that ran that one has the indexes, and Run does not run 014 there again.
 
 Migration 015 adds limes.capabilities.revoked, the flag ListRecords and CountRecords read: a change of the catalog, which rewrites no row and holds the table only for that moment. 016 then marks the records revoked before it, taking only their rows, and 017 builds its indexes CONCURRENTLY.
 
@@ -3114,13 +3116,13 @@ Options configures Run.
 
 ```go
 type Step struct {
-	// Version is the schema's version once the step has run: tern's
-	// numbering, from one without a gap.
+	// Version is the schema's version once the step has run, numbered from
+	// one without a gap.
 	Version int
 	// Name is the migration's file name, such as "001_records.sql".
 	Name string
-	// Migration is the migration's SQL as tern renders and Run runs it.
-	// Apply SQL or Statements rather than this.
+	// Migration is the migration's SQL as its file holds it. Apply SQL or
+	// Statements rather than this.
 	Migration string
 	// InTransaction says how to run the step: SQL as one transaction of its
 	// own; or, when false, Statements a statement at a time outside any
@@ -3129,7 +3131,7 @@ type Step struct {
 }
 ```
 
-Step is one migration as a consumer's own migration tool applies it, as ddl.Step is, which a program that vendors the SQL imports without tern.
+Step is one migration as a consumer's own migration tool applies it, as ddl.Step is, which a program that vendors the SQL imports alone.
 
 <sub>[pgstore/migrate/migrate.go](../../pgstore/migrate/migrate.go)</sub>
 <a id="migrate.Steps"></a>
@@ -3140,7 +3142,7 @@ Step is one migration as a consumer's own migration tool applies it, as ddl.Step
 func Steps() ([]Step, error)
 ```
 
-Steps are the migrations Run runs, in order, for a consumer's own migration tool to apply: ddl.Steps, the same migrations tern loads.
+Steps are the migrations Run runs, in order, for a consumer's own migration tool to apply: ddl.Steps.
 
 <sub>[pgstore/migrate/migrate.go](../../pgstore/migrate/migrate.go)</sub>
 <a id="migrate.Step.SQL"></a>
@@ -3206,7 +3208,7 @@ CheckRuntimeRoles refuses, with an error matching limes.ErrInvalidConfig, a runt
 func Files() fs.FS
 ```
 
-Files are the migrations as files, under MigrationsDir: for a tool that reads a directory, and for pgstore/migrate's tern.
+Files are the migrations as files, under MigrationsDir: for a tool that reads a directory, and for pgstore/migrate.
 
 <sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>
 <a id="ddl.Grants"></a>
@@ -3248,8 +3250,8 @@ Version is the last migration's: the version a schema is at once every step has 
 
 ```go
 type Step struct {
-	// Version is the schema's version once the step has run: tern's
-	// numbering, from one without a gap.
+	// Version is the schema's version once the step has run, numbered from
+	// one without a gap, as tern numbers a migration.
 	Version int
 	// Name is the migration's file name, such as "001_records.sql".
 	Name string
