@@ -299,16 +299,21 @@ const outcomeCheckTimeout = 5 * time.Second
 // back: the one answer that says the call's writes did not commit.
 const xactAborted = "aborted"
 
-// settingCallbackRole holds the session's role setting as the callback
-// found it, for the rest of the transaction.
+// settingCallbackRole holds, for sqlRoleKept, the session's role as the
+// callback found it: written after the callback returned, from the role
+// sqlMarkCharge read before it ran, so that no SQL of the callback's can
+// make it the role the session has now.
 const settingCallbackRole = "limes.callback_role"
 
 const (
-	// sqlMarkCharge sets settingCallbackRole to the session's role, local to
-	// the transaction, with the call's writes, and reads the transaction's
-	// id: sent after the writes, it has one.
-	sqlMarkCharge = `SELECT pg_catalog.set_config('` + settingCallbackRole + `', pg_catalog.current_setting('role'), true),
-       pg_catalog.pg_current_xact_id()::pg_catalog.text`
+	// sqlMarkCharge reads the session's role and the transaction's id, sent
+	// after the call's writes, so it has one.
+	sqlMarkCharge = `SELECT pg_catalog.current_setting('role'), pg_catalog.pg_current_xact_id()::pg_catalog.text`
+
+	// sqlSetCallbackRole sets settingCallbackRole to $1, the role
+	// sqlMarkCharge read, local to the transaction, just before sqlRoleKept
+	// reads it.
+	sqlSetCallbackRole = `SELECT pg_catalog.set_config('` + settingCallbackRole + `', $1::pg_catalog.text, true)`
 
 	// sqlCallStatus reads whether the transaction $1, the call's, committed:
 	// run after the transaction a callback left failed is rolled back.
@@ -319,7 +324,7 @@ const (
 	sqlRollback = `ROLLBACK`
 
 	// sqlRoleKept fails, with sqlStateRoleChanged, when the session's role
-	// is not the one sqlMarkCharge found: the callback set one, which,
+	// is not the one sqlMarkCharge found (sqlSetCallbackRole): the callback set one, which,
 	// committed, would outlast the call on the pooled connection. A SET of
 	// the session is undone with the transaction its failure aborts.
 	sqlRoleKept = `DO $$ BEGIN
@@ -393,18 +398,20 @@ func endedByCallback(tx pgx.Tx, err error) error {
 // call when the transaction it left cannot be read.
 type callMark struct {
 	xid string
+	// role is the session's role as the callback found it.
+	role string
 }
 
-// markCallback is sqlMarkCharge, its results read into m.xid and into tx's
+// markCallback is sqlMarkCharge, its results read into m and into tx's
 // callbackRole: the role the connection must be under when it goes back to
 // its pool.
 func markCallback(tx pgx.Tx, m *callMark) heldStmt {
 	return heldStmt{sql: sqlMarkCharge, into: func(br pgx.BatchResults) error {
-		var role string
-		if err := br.QueryRow().Scan(&role, &m.xid); err != nil {
+		if err := br.QueryRow().Scan(&m.role, &m.xid); err != nil {
 			return err
 		}
 		if d, ok := tx.(*deferTx); ok {
+			role := m.role
 			d.callbackRole = &role
 		}
 		return nil
@@ -529,6 +536,7 @@ func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
 	}
 	b := &pgx.Batch{}
 	b.Queue(sqlChargeStillOpen, m.xid)
+	b.Queue(sqlSetCallbackRole, m.role)
 	b.Queue(sqlRoleKept)
 	committing := last && queueCommit(tx, b)
 	if !committing {
@@ -541,6 +549,9 @@ func endCallback(ctx context.Context, tx pgx.Tx, m *callMark, last bool) error {
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == sqlStateDivisionByZero {
 		_ = br.Close() // its error is the check's, answered: COMMIT did not run
 		return errs.Errorf("%w: %w: the callback ended it and began another", meter.ErrOutcomeUnknown, ErrChargeTransaction)
+	}
+	if err == nil {
+		_, err = br.Exec()
 	}
 	if err == nil {
 		_, err = br.Exec()
