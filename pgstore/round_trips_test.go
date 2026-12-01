@@ -14,22 +14,27 @@ import (
 	"github.com/oleg-tkachuk/limes/meter"
 )
 
+// pinRoundTrips is the round trip every store transaction opens with: BEGIN,
+// the scope and the search_path pin, sent on their own so that no store
+// statement is prepared before the pin holds (catalog_path.go).
+const pinRoundTrips = 1
+
 // The round trips each meter call makes, on a chain of any depth, when
 // Config.DB lends the call a connection of its own
-// (docs/adr/0018-fewer-round-trips-per-charge.md): one batch of BEGIN, the
-// scope, the erase lock, the erased check, a replay's lookup and the lineage
-// held; one creating and locking the counters; one creating and locking the
-// tenant's aggregate, a replay looked up again under the locks; one writing
-// them all and the ledger row or the hold, then COMMIT. Reserve reads its
+// (docs/adr/0018-fewer-round-trips-per-charge.md): the pin's; one batch of
+// the erase lock, the erased check, a replay's lookup and the lineage; one
+// creating and locking the counters; one creating and locking the tenant's
+// aggregate, a replay looked up again under the locks; one writing them all
+// and the ledger row or the hold, then COMMIT. Reserve reads its
 // capability's expiry beside them. A Bump under a lease locks the counters
 // up to the leaseholder and no tenant's aggregate, as a Bump does, so it
 // makes as many. A change that sends one more is a change to the tenant's
 // throughput across a network, and fails here.
 const (
-	chargeRoundTrips     = 4
-	bumpRoundTrips       = 3
-	reserveRoundTrips    = 5
-	leasedBumpRoundTrips = 3
+	chargeRoundTrips     = pinRoundTrips + 4
+	bumpRoundTrips       = pinRoundTrips + 3
+	reserveRoundTrips    = pinRoundTrips + 5
+	leasedBumpRoundTrips = pinRoundTrips + 3
 )
 
 // chargeWithCallbackRoundTrips is a Charge whose onCharged runs: the write
@@ -55,10 +60,10 @@ const (
 // charge, a keyed refund's record read beside it and written with the
 // counters. A keyed Reserve looks its id up first, before the lineage.
 const (
-	settleRoundTrips       = 5
-	releaseRoundTrips      = 4
-	refundRoundTrips       = 5
-	keyedRefundRoundTrips  = 5
+	settleRoundTrips       = pinRoundTrips + 5
+	releaseRoundTrips      = pinRoundTrips + 4
+	refundRoundTrips       = pinRoundTrips + 5
+	keyedRefundRoundTrips  = pinRoundTrips + 5
 	keyedReserveRoundTrips = reserveRoundTrips + 1
 )
 

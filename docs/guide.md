@@ -1535,9 +1535,10 @@ A counter-only profile would fork the migrations and their version
 numbers, so there is none. The name is fixed: every function, policy and
 migration names `limes.` outright, the policy functions name the catalog's
 operators in full (migrations 007 and 045), and every transaction a store
-runs pins its `search_path` to `pg_catalog` once your `Scope` has run, so no
-table, function or operator a role creates anywhere on your role's path
-stands in for pgstore's. Your callbacks, `CheckTenant` and `CheckScope` run
+runs pins its `search_path` to `pg_catalog` once your `Scope` has run, in a
+round trip of its own before any of the store's statements is prepared, so
+no table, type, function or operator a role creates anywhere on your role's
+path stands in for pgstore's. Your callbacks, `CheckTenant` and `CheckScope` run
 under your own path, given back for them and pinned again after. Keep your
 own tables in a schema of your own beside it.
 
@@ -1630,8 +1631,9 @@ opens is READ COMMITTED, so a call that waited on a lock reads what
 committed meanwhile; a `DB` of your own passes on the `pgx.TxOptions` it is
 given, or runs at the database's default. A pool or connection (or a `DB`
 that implements `pgstore.ConnLender`) lets the store send `BEGIN` with a
-call's first statement and a meter call's `COMMIT` with its last: a
-`Charge` takes four round trips, a `Bump` three. Any other `DB` — a wrapper
+call's first statements and a meter call's `COMMIT` with its last: a
+`Charge` takes five round trips, a `Bump` four, the first of each
+`BEGIN`, your `Scope` and the `search_path` pin on their own. Any other `DB` — a wrapper
 that embeds a pool among them — pays a round trip each for `BEGIN` and
 `COMMIT`. The store logs which it took when it is built.
 

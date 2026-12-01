@@ -231,5 +231,10 @@ under a lease 3, whatever the depth, on a `Config.DB` that lends a
 connection; two more each on one that does not. `ReleaseExpired` takes 5
 for one batch of holds of any size. A `Charge` holds the tenant's
 aggregate for two, and one with `onCharged` for two and the callback.
+Since each store transaction pins its `search_path` before any of its
+statements is prepared, every transaction opens with one round trip more:
+`BEGIN`, the scope and the pin on their own. The figures above are each one
+higher (`ReleaseExpired`, two transactions, two); the test pins them as
+`pinRoundTrips` plus the batches counted here.
 They replace the three round trips of decisions 1 and 6, Option A and the
 Consequences.
