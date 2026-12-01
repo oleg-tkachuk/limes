@@ -1600,7 +1600,9 @@ in a transaction of its own, or, where `InTransaction` is false, its
 `Statements()` one at a time outside one; then `ddl.Grants`. Never put two
 transactional steps in one transaction: each opens by setting `READ
 COMMITTED`, which PostgreSQL takes only as a transaction's first statement.
-Each step scopes itself as `migrate.Run` would and records its version in
+Each step scopes itself as `migrate.Run` would, first checks the version
+column's type (a domain over `int4` is rebound to it, any other type than
+`pg_catalog.int4` refused unread), and records its version in
 `limes.schema_version`, so `CheckSchema` reads it and `migrate.Run` can take
 over. A tool that applies files (Atlas, golang-migrate, Flyway) gets them
 written out once per pgstore upgrade, and checked in:

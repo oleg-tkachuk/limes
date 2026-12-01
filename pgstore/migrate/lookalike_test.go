@@ -17,7 +17,8 @@ const lookalikePath = lookalikeSchema + ", pg_catalog, public"
 
 // sqlCreateLookalike creates lookalikeSchema in the connection's database:
 // look-alikes of what Run and the steps name — set_config, current_setting,
-// pg_get_userbyid, the comparison of names and texts, the advisory lock and
+// pg_get_userbyid, the comparison of names, texts, oids and "char"s (the
+// version guard's and the fast path's catalog reads), the advisory lock and
 // its release in the catalog's signature and in an overload a parameter of
 // unknown type prefers, the bigint-against-integer comparison the
 // migrations' CHECK constraints use, and the version column's type.
@@ -44,6 +45,15 @@ CREATE FUNCTION ` + lookalikeSchema + `.pg_advisory_unlock(bigint) RETURNS boole
   LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'look-alike pg_advisory_unlock(bigint)'; END $$;
 CREATE FUNCTION ` + lookalikeSchema + `.pg_advisory_unlock(text) RETURNS boolean
   LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'look-alike pg_advisory_unlock(text)'; END $$;
+CREATE FUNCTION ` + lookalikeSchema + `.eq_oid(oid, oid) RETURNS boolean
+  LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'look-alike = (oid, oid)'; END $$;
+CREATE OPERATOR ` + lookalikeSchema + `.= (LEFTARG = oid, RIGHTARG = oid, FUNCTION = ` + lookalikeSchema + `.eq_oid);
+CREATE FUNCTION ` + lookalikeSchema + `.ne_oid(oid, oid) RETURNS boolean
+  LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'look-alike <> (oid, oid)'; END $$;
+CREATE OPERATOR ` + lookalikeSchema + `.<> (LEFTARG = oid, RIGHTARG = oid, FUNCTION = ` + lookalikeSchema + `.ne_oid);
+CREATE FUNCTION ` + lookalikeSchema + `.eq_char("char", "char") RETURNS boolean
+  LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'look-alike = ("char", "char")'; END $$;
+CREATE OPERATOR ` + lookalikeSchema + `.= (LEFTARG = "char", RIGHTARG = "char", FUNCTION = ` + lookalikeSchema + `.eq_char);
 CREATE FUNCTION ` + lookalikeSchema + `.refuse_int4(pg_catalog.int4) RETURNS boolean
   LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'look-alike int4'; END $$;
 CREATE DOMAIN ` + lookalikeSchema + `.int4 AS pg_catalog.int4 CHECK (` + lookalikeSchema + `.refuse_int4(VALUE));`
@@ -52,6 +62,9 @@ CREATE DOMAIN ` + lookalikeSchema + `.int4 AS pg_catalog.int4 CHECK (` + lookali
 // object of the store depends on it: a constraint bound to the look-alike
 // comparison, or a column of the look-alike type.
 var sqlDropLookalikeAlone = []string{
+	`DROP OPERATOR ` + lookalikeSchema + `.= (oid, oid) RESTRICT`,
+	`DROP OPERATOR ` + lookalikeSchema + `.<> (oid, oid) RESTRICT`,
+	`DROP OPERATOR ` + lookalikeSchema + `.= ("char", "char") RESTRICT`,
 	`DROP OPERATOR ` + lookalikeSchema + `.>= (bigint, integer) RESTRICT`,
 	`DROP OPERATOR ` + lookalikeSchema + `.= (text, text) RESTRICT`,
 	`DROP OPERATOR ` + lookalikeSchema + `.= (name, name) RESTRICT`,

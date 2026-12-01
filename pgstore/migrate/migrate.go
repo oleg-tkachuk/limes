@@ -14,11 +14,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/oleg-tkachuk/limes/pgstore/internal/pgschema"
 	"github.com/oleg-tkachuk/limes/pgstore/migrate/ddl"
 
 	"github.com/oleg-tkachuk/limes"
+	"github.com/oleg-tkachuk/limes/internal/errs"
 )
 
 // The schema and its version table, as pgstore reads them.
@@ -65,6 +67,11 @@ type Options struct {
 // after, so no function, operator or type a role creates on the owner's
 // path, whatever sets it — the session, the role, the database — stands in
 // for the catalog's in a migration, in the version record or in the lock.
+// It reads the version before the lock only from a table of its own schema
+// whose column is the catalog's int4, and refuses, with
+// limes.ErrInvalidConfig, a version column of any other type than that or
+// a domain over it, unread: reading or converting it would run that type's
+// own code as the role migrating.
 //
 // Migration 014, which pgstore v0.31.0 brought, now builds its three indexes
 // CONCURRENTLY, outside a transaction, holding no writes, as every later
@@ -119,26 +126,16 @@ func runPinned(ctx context.Context, conn *pgx.Conn, opts Options) error {
 }
 
 // ownSchema creates the store's schema, which the version table lives in,
-// so it comes first under the lock; and refuses one of its name made by
-// another role (notOthers).
+// so it comes first under the lock; and refuses one of its name made
+// earlier by another role, which is that role's to change: it could drop or
+// replace the tables and policies Run puts in it, or put a view in place of
+// the version table that Run reads.
 func ownSchema(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS "+pgx.Identifier{schema}.Sanitize()); err != nil {
 		return fmt.Errorf("create schema: %w", err)
 	}
-	return notOthers(ctx, conn)
-}
-
-// notOthers refuses a schema of the store's name made by another role,
-// which is that role's to change: it could drop or replace the tables and
-// policies Run puts in it, or put a view in place of the version table that
-// Run reads. No such schema yet is none of another's.
-func notOthers(ctx context.Context, conn *pgx.Conn) error {
 	var owned bool
-	err := conn.QueryRow(ctx, sqlSchemaOwned, schema).Scan(&owned)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	if err := conn.QueryRow(ctx, sqlSchemaOwned, schema).Scan(&owned); err != nil {
 		return fmt.Errorf("schema owner: %w", err)
 	}
 	if !owned {
@@ -157,7 +154,20 @@ const (
 	sqlTryLock     = `SELECT pg_catalog.pg_try_advisory_lock($1::pg_catalog.int8)`
 	sqlUnlock      = `SELECT pg_catalog.pg_advisory_unlock($1::pg_catalog.int8)`
 	sqlReadVersion = `SELECT version::pg_catalog.int4 FROM ` + versionTable
-	sqlVersionKept = `SELECT pg_catalog.to_regclass($1::pg_catalog.text) IS NOT NULL`
+	// sqlVersionReadable is whether the version can be read before the
+	// lock without running anything of another role's: a table of the
+	// migrating role's own schema, its column of the catalog's int4. A view
+	// in its place, a schema another role made, or a column of any other
+	// type, a domain's included, waits for the lock and the version guard.
+	sqlVersionReadable = `SELECT EXISTS (SELECT FROM pg_catalog.pg_namespace n
+  JOIN pg_catalog.pg_class c ON c.relnamespace OPERATOR(pg_catalog.=) n.oid
+  JOIN pg_catalog.pg_attribute a ON a.attrelid OPERATOR(pg_catalog.=) c.oid
+ WHERE n.nspname OPERATOR(pg_catalog.=) $1::pg_catalog.name
+   AND pg_catalog.pg_get_userbyid(n.nspowner) OPERATOR(pg_catalog.=) current_user
+   AND c.relname OPERATOR(pg_catalog.=) $2::pg_catalog.name
+   AND c.relkind OPERATOR(pg_catalog.=) '` + relkindTable + `'
+   AND a.attname OPERATOR(pg_catalog.=) $3::pg_catalog.name
+   AND a.atttypid OPERATOR(pg_catalog.=) 'pg_catalog.int4'::pg_catalog.regtype)`
 )
 
 // A run that finds the lock held asks again after lockRetryFirst, the pause
@@ -167,6 +177,15 @@ const (
 	lockRetryFirst = 10 * time.Millisecond
 	lockRetryMax   = time.Second
 )
+
+// relkindTable is pg_class.relkind of an ordinary table.
+const relkindTable = "r"
+
+// errVersionType is Run finding the version column of a type other than
+// the catalog's int4 or a domain over it, which it neither reads nor
+// converts: either would run that type's own code
+// (pgschema.SQLStateVersionType).
+var errVersionType = fmt.Errorf("%w: migrate: the version column is of a type other than pg_catalog.int4", limes.ErrInvalidConfig)
 
 // unlockTimeout bounds releasing the lock after a run, which goes ahead when
 // the caller's context is done: a session that keeps it would hold every
@@ -180,12 +199,10 @@ var errSchemaAhead = fmt.Errorf("%w: migrate: the schema is at a later version t
 // runSteps applies the steps the schema has not had, in order, under the
 // migration lock: each transactional step in a transaction of its own, each
 // other step a statement at a time, as a tool applies them. A schema already
-// at the last step is left without taking the lock; nothing is created
+// at the last step is left without taking the lock; nothing is created,
+// and no table of a schema not known to be the migrating role's is read,
 // before it is held.
 func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step) (err error) {
-	if err := notOthers(ctx, conn); err != nil {
-		return err
-	}
 	if v, ok := schemaVersion(ctx, conn); ok && v == len(steps) {
 		return nil
 	}
@@ -204,6 +221,9 @@ func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step) (err error)
 		return err
 	}
 	if _, err := conn.Exec(ctx, ddl.Setup()); err != nil {
+		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == pgschema.SQLStateVersionType {
+			return errs.Errorf("%w: %w", errVersionType, err)
+		}
 		return fmt.Errorf("set up the version: %w", err)
 	}
 	var v int
@@ -244,10 +264,11 @@ func takeLock(ctx context.Context, conn *pgx.Conn) error {
 	}
 }
 
-// schemaVersion is the schema's version, and whether there is one to read.
+// schemaVersion is the schema's version, and whether there is one to read
+// before the lock (sqlVersionReadable).
 func schemaVersion(ctx context.Context, conn *pgx.Conn) (int, bool) {
-	var kept bool
-	if err := conn.QueryRow(ctx, sqlVersionKept, versionTable).Scan(&kept); err != nil || !kept {
+	var readable bool
+	if err := conn.QueryRow(ctx, sqlVersionReadable, schema, versionTableName, pgschema.VersionColumn).Scan(&readable); err != nil || !readable {
 		return 0, false
 	}
 	var v int
