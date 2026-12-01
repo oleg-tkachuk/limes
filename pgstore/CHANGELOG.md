@@ -2,6 +2,16 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.4](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.3...pgstore%2Fv0.85.4) (2026-12-01)
+
+### Bug Fixes
+
+* **pgstore:** compare a callback's role with the one read before it ran ([37a26da](https://github.com/oleg-tkachuk/limes/commit/37a26da73d46476da9427052011348c07731cab1))
+* **pgstore:** pin the search path before any store statement is prepared ([b6f0061](https://github.com/oleg-tkachuk/limes/commit/b6f0061834a92c466a1114443e713f678eebf93e))
+* **pgstore:** run migrations under a search path pin nothing resets ([3fe9ea3](https://github.com/oleg-tkachuk/limes/commit/3fe9ea3bd5eb09b7177a11a784e6d5a1a799cfe0))
+* **pgstore:** set back a masked session role on a DB of one's own ([aedf3c6](https://github.com/oleg-tkachuk/limes/commit/aedf3c617de2d443d90c4f05d94d3de368ead81f))
+* **pgstore:** tell the call's transaction from a callback's by a savepoint ([13f1eda](https://github.com/oleg-tkachuk/limes/commit/13f1eda8426a6e8f3b33e967747d7f8e4da1db66))
+
 ## [0.85.3](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.2...pgstore%2Fv0.85.3) (2026-12-01)
 
 ### Bug Fixes
