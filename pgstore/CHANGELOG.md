@@ -2,6 +2,14 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.5](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.4...pgstore%2Fv0.85.5) (2026-12-01)
+
+### Bug Fixes
+
+* **pgstore:** keep an outside deadlock outside when the check cannot answer ([763bb20](https://github.com/oleg-tkachuk/limes/commit/763bb20e7eedbfa5afa9957183510969c3cea18c))
+* **pgstore:** rebind the version column before every version write ([679402b](https://github.com/oleg-tkachuk/limes/commit/679402b0b602f0f528b8bd7d29a84241ad3ec19d))
+* **pgstore:** set a DB's session role back to none after a callback ([768542d](https://github.com/oleg-tkachuk/limes/commit/768542defd1413b04ef12fd54d8f62d482968868))
+
 ## [0.85.4](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.3...pgstore%2Fv0.85.4) (2026-12-01)
 
 ### Bug Fixes
