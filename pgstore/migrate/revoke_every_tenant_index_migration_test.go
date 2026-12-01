@@ -54,7 +54,7 @@ func TestMigrationToTheEveryTenantIndexes(t *testing.T) {
 	if _, err := conn.Exec(ctx, sqlSeedCapability, uuid.New(), nil, uuid.New(), 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := runMigrations(ctx, conn, m); err != nil {
+	if err := finishMigrations(ctx, conn); err != nil {
 		t.Fatalf("migrate past 027: %v", err)
 	}
 	var valid int

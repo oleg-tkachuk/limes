@@ -56,7 +56,7 @@ func TestMigrationToKeyedBumps(t *testing.T) {
 	if err := migrateAllTenants(ctx, conn, func(ctx context.Context) error { return m.MigrateTo(ctx, lastBeforeKeyedBumps) }); err != nil {
 		t.Fatal(err)
 	}
-	if err := runMigrations(ctx, conn, m); err != nil {
+	if err := finishMigrations(ctx, conn); err != nil {
 		t.Fatalf("migrate past 044: %v", err)
 	}
 	if _, err := conn.Exec(ctx, sqlSetSession, pgschema.SettingAllTenants, pgschema.SettingAllTenantsOn); err != nil {

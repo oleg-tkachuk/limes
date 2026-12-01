@@ -3,12 +3,14 @@ package migrate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	tern "github.com/jackc/tern/v2/migrate"
 
+	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/pgstore/internal/pgschema"
+	"github.com/oleg-tkachuk/limes/pgstore/migrate/ddl"
 )
 
 // freshConn is a connection, as the owner, to a database of its own with no
@@ -132,39 +134,45 @@ func TestMigrateRefusesASchemaAnotherRoleOwns(t *testing.T) {
 
 // The scope a probe migration reads, and the table it writes it to.
 const (
-	probeVersionTable = "public.scope_probe_version"
-	createProbe       = `CREATE TABLE public.scope_probe (scope text)`
-	recordProbe       = `INSERT INTO public.scope_probe VALUES (current_setting('limes.all_tenants', true))`
-	readProbe         = `SELECT scope FROM public.scope_probe`
+	createProbe = `CREATE TABLE public.scope_probe (scope text);`
+	recordProbe = `INSERT INTO public.scope_probe VALUES (current_setting('limes.all_tenants', true));`
+	readProbe   = `SELECT scope FROM public.scope_probe`
 )
 
-// Every migration of a run reads and writes every tenant's rows, not only
-// the first: tern resets the session's settings after each one.
+// probeSteps are steps of the migrations given, numbered from one, each in a
+// transaction or each outside one.
+func probeSteps(inTransaction bool, migrations ...string) []ddl.Step {
+	steps := make([]ddl.Step, len(migrations))
+	for i, m := range migrations {
+		steps[i] = ddl.Step{Version: i + 1, Name: fmt.Sprintf("probe_%d", i+1), Migration: m, InTransaction: inTransaction}
+	}
+	return steps
+}
+
+// Every migration of a run reads and writes every tenant's rows, whether it
+// runs in a transaction or outside one.
 func TestEveryMigrationRunsScopedToEveryTenant(t *testing.T) {
-	conn := freshConn(t)
-	ctx := t.Context()
-	m, err := tern.NewMigrator(ctx, conn, probeVersionTable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.AppendMigration("create the probe", createProbe, "")
-	m.AppendMigration("record the scope", recordProbe, "")
-	m.AppendMigration("record it again", recordProbe, "")
-	if err := runMigrations(ctx, conn, m); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := conn.Query(ctx, readProbe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	scopes, err := pgx.CollectRows(rows, pgx.RowTo[*string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, scope := range scopes {
-		if got := ptrText(scope); got != pgschema.SettingAllTenantsOn {
-			t.Errorf("migration %d ran scoped to %q, want %q", i+2, got, pgschema.SettingAllTenantsOn)
-		}
+	for _, inTransaction := range []bool{true, false} {
+		t.Run(fmt.Sprintf("in a transaction %v", inTransaction), func(t *testing.T) {
+			conn := freshConn(t)
+			ctx := t.Context()
+			if err := runAll(ctx, conn, probeSteps(inTransaction, createProbe, recordProbe, recordProbe)); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := conn.Query(ctx, readProbe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scopes, err := pgx.CollectRows(rows, pgx.RowTo[*string])
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, scope := range scopes {
+				if got := ptrText(scope); got != pgschema.SettingAllTenantsOn {
+					t.Errorf("migration %d ran scoped to %q, want %q", i+2, got, pgschema.SettingAllTenantsOn)
+				}
+			}
+		})
 	}
 }
 
@@ -176,67 +184,12 @@ func ptrText(p *string) string {
 	return *p
 }
 
-// errScopeRefused stands in for a scope the session refuses.
-var errScopeRefused = errors.New("scope refused")
-
-// A migration whose scope cannot be set does not run unscoped, even one tern
-// runs outside a transaction, and its version is not recorded: the run fails
-// there.
-func TestAMigrationThatCannotBeScopedDoesNotRun(t *testing.T) {
-	conn := freshConn(t)
-	ctx := t.Context()
-	m, err := tern.NewMigratorEx(ctx, conn, probeVersionTable, &tern.MigratorOptions{DisableTx: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.AppendMigration("create the probe", createProbe, "")
-	m.AppendMigration("record the scope", recordProbe, "")
-	scoped := 0
-	original := scopeMigration
-	scopeMigration = func(ctx context.Context, conn *pgx.Conn) error {
-		if scoped++; scoped > 1 {
-			return errScopeRefused
-		}
-		return original(ctx, conn)
-	}
-	t.Cleanup(func() { scopeMigration = original })
-	if err := runMigrations(ctx, conn, m); !errors.Is(err, errScopeRefused) {
-		t.Fatalf("runMigrations with a scope refused: err = %v, want errScopeRefused", err)
-	}
-
-	cfg, err := pgx.ParseConfig(ownerDSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Database = freshDatabase
-	after, err := pgx.ConnectConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = after.Close(context.WithoutCancel(ctx)) }()
-	var recorded int
-	if err := after.QueryRow(ctx, `SELECT count(*) FROM public.scope_probe`).Scan(&recorded); err != nil {
-		t.Fatal(err)
-	}
-	if recorded != 0 {
-		t.Errorf("the migration that could not be scoped ran: %d rows recorded", recorded)
-	}
-	var version int32
-	if err := after.QueryRow(ctx, `SELECT version FROM `+probeVersionTable).Scan(&version); err != nil {
-		t.Fatal(err)
-	}
-	if want := int32(1); version != want {
-		t.Errorf("version after the refused migration = %d, want %d", version, want)
-	}
-}
-
 // The isolation a probe migration runs at, and the table it writes it to.
 const (
-	isolationProbeVersionTable = "public.isolation_probe_version"
-	recordIsolation            = `CREATE TABLE public.isolation_probe AS SELECT current_setting('transaction_isolation') AS isolation`
-	readIsolation              = `SELECT isolation FROM public.isolation_probe`
-	sqlSessionRepeatableRead   = `SET default_transaction_isolation = 'repeatable read'`
-	readCommittedLevel         = "read committed"
+	recordIsolation          = `CREATE TABLE public.isolation_probe AS SELECT current_setting('transaction_isolation') AS isolation;`
+	readIsolation            = `SELECT isolation FROM public.isolation_probe`
+	sqlSessionRepeatableRead = `SET default_transaction_isolation = 'repeatable read'`
+	readCommittedLevel       = "read committed"
 )
 
 // A migration runs read committed even where the session's default is
@@ -248,12 +201,7 @@ func TestMigrationsRunReadCommitted(t *testing.T) {
 	if _, err := conn.Exec(ctx, sqlSessionRepeatableRead); err != nil {
 		t.Fatal(err)
 	}
-	m, err := tern.NewMigrator(ctx, conn, isolationProbeVersionTable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.AppendMigration("record the isolation", recordIsolation, "")
-	if err := runMigrations(ctx, conn, m); err != nil {
+	if err := runAll(ctx, conn, probeSteps(true, recordIsolation)); err != nil {
 		t.Fatal(err)
 	}
 	var got string
@@ -262,5 +210,25 @@ func TestMigrationsRunReadCommitted(t *testing.T) {
 	}
 	if got != readCommittedLevel {
 		t.Errorf("a migration ran at %q, want %q", got, readCommittedLevel)
+	}
+}
+
+// A schema a later pgstore migrated is refused, and left as it is.
+func TestMigrateRefusesASchemaAhead(t *testing.T) {
+	conn := freshConn(t)
+	ctx := t.Context()
+	if err := Run(ctx, conn, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	ahead := pgschema.Version + 1
+	if _, err := conn.Exec(ctx, `UPDATE `+versionTable+` SET version = $1`, ahead); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(ctx, conn, Options{}); !errors.Is(err, limes.ErrInvalidConfig) {
+		t.Fatalf("Migrate a schema at %d: err = %v, want ErrInvalidConfig", ahead, err)
+	}
+	var v int
+	if err := conn.QueryRow(ctx, `SELECT version FROM `+versionTable).Scan(&v); err != nil || v != ahead {
+		t.Errorf("version after the refusal = %d, %v; want %d", v, err, ahead)
 	}
 }

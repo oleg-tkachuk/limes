@@ -10,8 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-	tern "github.com/jackc/tern/v2/migrate"
+	"github.com/oleg-tkachuk/limes/pgstore/migrate/ddl"
 )
 
 // lockedThrough is the last migration that may build an index on a table an
@@ -230,18 +229,13 @@ CREATE UNIQUE INDEX CONCURRENTLY indexed_id ON public.indexed (id);`
 	sqlIndexValid = `SELECT indisvalid FROM pg_index WHERE indexrelid = 'public.indexed_id'::regclass`
 )
 
-// indexedMigrator is a migrator of the indexed table and its index, on
-// probeVersionTable.
-func indexedMigrator(t *testing.T, conn *pgx.Conn, build string) *tern.Migrator {
-	t.Helper()
-	m, err := tern.NewMigrator(t.Context(), conn, probeVersionTable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.AppendMigration("create the table", createIndexed, "")
-	m.AppendMigration("fill it", fillIndexed, "")
-	m.AppendMigration("build the index", build, "")
-	return m
+// indexedSteps are steps making the indexed table, filling it with fill and
+// building its index with build, which runs outside a transaction when it
+// carries the marker.
+func indexedSteps(fill, build string) []ddl.Step {
+	steps := probeSteps(true, createIndexed+";", fill+";", build)
+	steps[2].InTransaction = !strings.Contains(build, disableTx)
+	return steps
 }
 
 // A migration marked to run outside a transaction builds its index
@@ -251,10 +245,10 @@ func TestAMigrationBuildsAnIndexConcurrently(t *testing.T) {
 	conn := freshConn(t)
 	ctx := t.Context()
 	unmarked := strings.Replace(buildIndexed, disableTx, "", 1)
-	if err := runMigrations(ctx, conn, indexedMigrator(t, conn, unmarked)); err == nil || !strings.Contains(err.Error(), "transaction block") {
+	if err := runAll(ctx, conn, indexedSteps(fillIndexed, unmarked)); err == nil || !strings.Contains(err.Error(), "transaction block") {
 		t.Fatalf("an unmarked concurrent build: err = %v, want refused inside a transaction block", err)
 	}
-	if err := runMigrations(ctx, conn, indexedMigrator(t, conn, buildIndexed)); err != nil {
+	if err := runAll(ctx, conn, indexedSteps(fillIndexed, buildIndexed)); err != nil {
 		t.Fatalf("a marked concurrent build: %v", err)
 	}
 	var valid bool
@@ -269,9 +263,8 @@ func TestAMigrationBuildsAnIndexConcurrently(t *testing.T) {
 func TestAFailedConcurrentBuildRunsAgain(t *testing.T) {
 	conn := freshConn(t)
 	ctx := t.Context()
-	m := indexedMigrator(t, conn, buildIndexed)
-	m.Migrations[1].UpSQL = fillIndexed + `; INSERT INTO public.indexed VALUES (1)` // a duplicate the unique build refuses
-	if err := runMigrations(ctx, conn, m); err == nil {
+	duplicate := fillIndexed + `; INSERT INTO public.indexed VALUES (1)` // a duplicate the unique build refuses
+	if err := runAll(ctx, conn, indexedSteps(duplicate, buildIndexed)); err == nil {
 		t.Fatal("a unique build over a duplicate: err = nil, want it refused")
 	}
 	var valid bool
@@ -281,14 +274,14 @@ func TestAFailedConcurrentBuildRunsAgain(t *testing.T) {
 	if _, err := conn.Exec(ctx, `DELETE FROM public.indexed WHERE ctid = (SELECT max(ctid) FROM public.indexed WHERE id = 1)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := runMigrations(ctx, conn, indexedMigrator(t, conn, buildIndexed)); err != nil {
+	if err := runAll(ctx, conn, indexedSteps(fillIndexed, buildIndexed)); err != nil {
 		t.Fatalf("the build run again: %v", err)
 	}
 	if err := conn.QueryRow(ctx, sqlIndexValid).Scan(&valid); err != nil || !valid {
 		t.Fatalf("the index after the build ran again: valid = %v, %v; want valid", valid, err)
 	}
 	var version int32
-	if err := conn.QueryRow(context.WithoutCancel(ctx), `SELECT version FROM `+probeVersionTable).Scan(&version); err != nil || version != 3 {
+	if err := conn.QueryRow(context.WithoutCancel(ctx), `SELECT version FROM `+versionTable).Scan(&version); err != nil || version != 3 {
 		t.Fatalf("version after the build ran again = %d, %v; want 3", version, err)
 	}
 }

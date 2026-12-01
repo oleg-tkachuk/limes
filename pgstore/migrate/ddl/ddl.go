@@ -36,7 +36,7 @@ var migrationFiles embed.FS
 const MigrationsDir = "migrations"
 
 // Files are the migrations as files, under MigrationsDir: for a tool that
-// reads a directory, and for pgstore/migrate's tern.
+// reads a directory, and for pgstore/migrate.
 func Files() fs.FS { return migrationFiles }
 
 // Version is the last migration's: the version a schema is at once every
@@ -54,8 +54,8 @@ const (
 
 // Step is one migration as a consumer's own migration tool applies it.
 type Step struct {
-	// Version is the schema's version once the step has run: tern's
-	// numbering, from one without a gap.
+	// Version is the schema's version once the step has run, numbered from
+	// one without a gap, as tern numbers a migration.
 	Version int
 	// Name is the migration's file name, such as "001_records.sql".
 	Name string
@@ -137,9 +137,12 @@ var disableTxPattern = regexp.MustCompile(`(?m)^---- tern: disable-tx ----$`)
 var migrationName = regexp.MustCompile(`^(\d+)_.+\.sql$`)
 
 // sqlSetupVersion creates the schema and the version table at version 0,
-// as pgstore/migrate's tern does before the first migration.
+// as pgstore/migrate does before the first migration. It names the
+// catalog's type, function and operator in full: a tool runs it on its own
+// session's path, and a type bound to the version column when the table is
+// made would be checked on every version written after.
 const sqlSetupVersion = `CREATE SCHEMA IF NOT EXISTS ` + schema + `;
-CREATE TABLE IF NOT EXISTS ` + versionTable + `(version int4 NOT NULL PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS ` + versionTable + `(version pg_catalog.int4 NOT NULL PRIMARY KEY);
 INSERT INTO ` + versionTable + `(version) SELECT 0 WHERE 0 OPERATOR(pg_catalog.=) (SELECT pg_catalog.count(*) FROM ` + versionTable + `);`
 
 // Setup is the SQL a consumer's tool runs once, before the first Step: it
