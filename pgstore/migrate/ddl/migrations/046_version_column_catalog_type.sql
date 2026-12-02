@@ -37,7 +37,7 @@ BEGIN
      WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
        AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
        AND (a.attname OPERATOR(pg_catalog.<>) 'version' OR a.atthasdef
-         OR a.attgenerated OPERATOR(pg_catalog.<>) ''))
+         OR a.attgenerated OPERATOR(pg_catalog.<>) '' OR a.attidentity OPERATOR(pg_catalog.<>) ''))
    AND c.relpersistence OPERATOR(pg_catalog.=) 'p'
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_type ty
      WHERE ty.oid OPERATOR(pg_catalog.=) c.reloftype)
@@ -54,9 +54,19 @@ BEGIN
        AND p.privilege_type OPERATOR(pg_catalog.<>) 'SELECT')) THEN
     RAISE EXCEPTION USING ERRCODE = 'LM003',
       MESSAGE = 'limes or limes.schema_version is not owned by the role migrating, or is not as Setup made it',
-      HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, SET LOGGED, NOT OF if it is a typed table, drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named, then grant the runtime roles SELECT again)';
+      HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, SET LOGGED, NOT OF if it is a typed table, ALTER COLUMN version DROP IDENTITY if it is an identity column, drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named, then grant the runtime roles SELECT again)';
   END IF;
-  LOCK TABLE ONLY limes.schema_version IN SHARE ROW EXCLUSIVE MODE;
+  DECLARE
+    limes_lock_timeout pg_catalog.text := pg_catalog.current_setting('lock_timeout');
+  BEGIN
+    PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
+    LOCK TABLE ONLY limes.schema_version IN SHARE ROW EXCLUSIVE MODE;
+    PERFORM pg_catalog.set_config('lock_timeout', limes_lock_timeout, true);
+  EXCEPTION WHEN lock_not_available THEN
+    RAISE EXCEPTION USING ERRCODE = 'LM005',
+      MESSAGE = 'limes.schema_version is locked by another session',
+      HINT = 'end the session holding a lock on it (pg_locks), or revoke the writes its role holds on it, then migrate again';
+  END;
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
     WHERE c.oid OPERATOR(pg_catalog.=) 'limes.schema_version'::pg_catalog.regclass
@@ -81,7 +91,7 @@ BEGIN
      WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
        AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
        AND (a.attname OPERATOR(pg_catalog.<>) 'version' OR a.atthasdef
-         OR a.attgenerated OPERATOR(pg_catalog.<>) ''))
+         OR a.attgenerated OPERATOR(pg_catalog.<>) '' OR a.attidentity OPERATOR(pg_catalog.<>) ''))
    AND c.relpersistence OPERATOR(pg_catalog.=) 'p'
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_type ty
      WHERE ty.oid OPERATOR(pg_catalog.=) c.reloftype)
@@ -98,7 +108,7 @@ BEGIN
        AND p.privilege_type OPERATOR(pg_catalog.<>) 'SELECT')) THEN
     RAISE EXCEPTION USING ERRCODE = 'LM003',
       MESSAGE = 'limes or limes.schema_version is not owned by the role migrating, or is not as Setup made it',
-      HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, SET LOGGED, NOT OF if it is a typed table, drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named, then grant the runtime roles SELECT again)';
+      HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, SET LOGGED, NOT OF if it is a typed table, ALTER COLUMN version DROP IDENTITY if it is an identity column, drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named, then grant the runtime roles SELECT again)';
   END IF;
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
     WHERE a.attrelid OPERATOR(pg_catalog.=) 'limes.schema_version'::pg_catalog.regclass

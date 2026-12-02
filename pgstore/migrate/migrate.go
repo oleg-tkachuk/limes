@@ -85,7 +85,9 @@ type Options struct {
 // limes.ErrInvalidConfig and the name of each, a table or sequence of the
 // store left unlogged, on every run, a store already migrated included:
 // crash recovery and a failover empty one, and an emptied revocation table
-// verifies again what was revoked.
+// verifies again what was revoked. It waits for the version table's lock no
+// longer than pgschema.VersionLockTimeout, and refuses, with
+// limes.ErrInvalidConfig, a table another session holds past it.
 //
 // Migration 014, which pgstore v0.31.0 brought, now builds its three indexes
 // CONCURRENTLY, outside a transaction, holding no writes, as every later
@@ -267,11 +269,18 @@ func refuseUnlogged(ctx context.Context, conn *pgx.Conn) error {
 	return nil
 }
 
+// errVersionBusy is Run finding the version table locked by another
+// session past the guard's lock timeout (pgschema.SQLStateVersionBusy): a
+// role with writes on it could otherwise hold every run off until its
+// context ends.
+var errVersionBusy = fmt.Errorf("%w: migrate: another session holds a lock on the version table", limes.ErrInvalidConfig)
+
 // guardRefusal is err, from Setup or a step, as the error Run returns: the
 // version guard's refusals of the version column's type (errVersionType) and
 // of a schema or version table the role does not own (ErrSchemaOwner, which
 // a step's guard finds when either changed owner after ownSchema), the
-// refusal of a lost version (errVersionLost), and err itself otherwise.
+// refusal of a lost version (errVersionLost), that of a version table
+// another session holds locked (errVersionBusy), and err itself otherwise.
 func guardRefusal(err error) error {
 	pgErr := (*pgconn.PgError)(nil)
 	if !errors.As(err, &pgErr) {
@@ -284,6 +293,8 @@ func guardRefusal(err error) error {
 		return errs.Errorf("%w: %w", ErrSchemaOwner, err)
 	case pgschema.SQLStateVersionLost:
 		return errs.Errorf("%w: %w", errVersionLost, err)
+	case pgschema.SQLStateVersionBusy:
+		return errs.Errorf("%w: %w", errVersionBusy, err)
 	}
 	return err
 }

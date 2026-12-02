@@ -102,7 +102,7 @@ const stepSeparator = "\n;\n"
 const sqlVersionGuard = `DO $limes_version$
 BEGIN
 ` + sqlRefuseNotOwned + `
-  LOCK TABLE ONLY ` + versionTable + ` IN ` + lockVersionTable + ` MODE;
+` + sqlLockVersion + `
 ` + sqlRefuseNotOwned + `
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
     WHERE a.attrelid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass
@@ -141,6 +141,26 @@ const sqlRefuseNotOwned = `  IF NOT EXISTS (SELECT FROM pg_catalog.pg_class c
 // version waits for nothing.
 const lockVersionTable = "SHARE ROW EXCLUSIVE"
 
+// sqlLockVersion takes lockVersionTable on the version table, waiting no
+// longer than pgschema.VersionLockTimeout, and refuses
+// (pgschema.SQLStateVersionBusy) a table another session holds past it: a
+// role with writes on the table could otherwise hold the run off until its
+// context ends. The session's own lock timeout is back once it holds the
+// lock, for the migration that follows in the same transaction; the lock,
+// taken in a block that ends without error, is held to the transaction's
+// end.
+const sqlLockVersion = `  DECLARE
+    limes_lock_timeout pg_catalog.text := pg_catalog.current_setting('` + pgschema.SettingLockTimeout + `');
+  BEGIN
+    PERFORM pg_catalog.set_config('` + pgschema.SettingLockTimeout + `', '` + pgschema.VersionLockTimeout + `', true);
+    LOCK TABLE ONLY ` + versionTable + ` IN ` + lockVersionTable + ` MODE;
+    PERFORM pg_catalog.set_config('` + pgschema.SettingLockTimeout + `', limes_lock_timeout, true);
+  EXCEPTION WHEN lock_not_available THEN
+    RAISE EXCEPTION USING ERRCODE = '` + pgschema.SQLStateVersionBusy + `',
+      MESSAGE = '` + versionTable + ` ` + pgschema.VersionBusyMessage + `',
+      HINT = '` + pgschema.VersionBusyRemedy + `';
+  END;`
+
 // typtypeDomain is pg_type.typtype of a domain.
 const typtypeDomain = "d"
 
@@ -153,14 +173,14 @@ const typtypeDomain = "d"
 func (s Step) record() string {
 	return fmt.Sprintf(`DO $limes_version$
 BEGIN
-  LOCK TABLE ONLY %s IN %s MODE;
+%s
 %s
   UPDATE ONLY %s SET version = %d;
   IF NOT FOUND THEN
 %s
   END IF;
 END
-$limes_version$;`, versionTable, lockVersionTable, sqlRefuseNotOwned, versionTable, s.Version, sqlRaiseVersionLost)
+$limes_version$;`, sqlLockVersion, sqlRefuseNotOwned, versionTable, s.Version, sqlRaiseVersionLost)
 }
 
 // sqlRaiseVersionLost refuses (pgschema.SQLStateVersionLost) a version
@@ -242,7 +262,7 @@ CREATE TABLE IF NOT EXISTS ` + versionTable + `(version pg_catalog.int4 NOT NULL
 // refused (sqlRaiseVersionLost).
 const sqlSetupFirstVersion = `DO $limes_version$
 BEGIN
-  LOCK TABLE ONLY ` + versionTable + ` IN ` + lockVersionTable + ` MODE;
+` + sqlLockVersion + `
 ` + sqlRefuseNotOwned + `
   IF NOT EXISTS (SELECT FROM ONLY ` + versionTable + `)
     AND EXISTS (SELECT FROM pg_catalog.pg_class r
