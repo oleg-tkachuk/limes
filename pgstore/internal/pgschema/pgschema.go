@@ -147,6 +147,7 @@ const VersionTableShape = `c.relkind OPERATOR(pg_catalog.=) '` + RelkindTable + 
        AND (a.attname OPERATOR(pg_catalog.<>) '` + VersionColumn + `' OR a.atthasdef
          OR a.attgenerated OPERATOR(pg_catalog.<>) '' OR a.attidentity OPERATOR(pg_catalog.<>) ''))
    AND c.relpersistence OPERATOR(pg_catalog.=) '` + RelpersistencePermanent + `'
+   AND c.relreplident OPERATOR(pg_catalog.=) '` + ReplidentDefault + `'
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_type ty
      WHERE ty.oid OPERATOR(pg_catalog.=) c.reloftype)
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint f
@@ -179,6 +180,11 @@ const SQLUnlogged = `SELECT pg_catalog.string_agg(c.oid::pg_catalog.regclass::pg
 // others reference go first.
 const NotLoggedRemedy = "as their owner, ALTER TABLE ... SET LOGGED on each table, the tables others reference first, " +
 	"and ALTER SEQUENCE ... SET LOGGED on each sequence, then migrate again"
+
+// ReplidentDefault is pg_class.relreplident of a table whose primary key
+// identifies its rows to a publication, as Setup makes the version table:
+// with none, a publication holding it refuses every version written.
+const ReplidentDefault = "d"
 
 // RelpersistencePermanent is pg_class.relpersistence of a logged table,
 // one PostgreSQL keeps through a crash and sends to its standbys.
@@ -219,7 +225,7 @@ const NotOwnerMessage = "is not owned by the role migrating, or is not as Setup 
 // sits on that role's table, which the owner drops with its primary key.
 const NotOwnerRemedy = "migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating " +
 	"(REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, " +
-	"SET LOGGED, NOT OF if it is a typed table, ALTER COLUMN version DROP IDENTITY if it is an identity column, " +
+	"SET LOGGED, REPLICA IDENTITY DEFAULT, NOT OF if it is a typed table, ALTER COLUMN version DROP IDENTITY if it is an identity column, " +
 	"drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, " +
 	"drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), " +
 	"and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named, then grant the runtime roles SELECT again)"
