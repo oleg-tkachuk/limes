@@ -3,6 +3,7 @@ package migrate
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -182,8 +183,8 @@ func buildTo(t *testing.T, conn *pgx.Conn, steps []ddl.Step, n int) {
 // time.
 func lastStatementStep(t *testing.T, steps []ddl.Step) int {
 	t.Helper()
-	for i := len(steps) - 1; i >= 0; i-- {
-		if !steps[i].InTransaction {
+	for i, step := range slices.Backward(steps) {
+		if !step.InTransaction {
 			return i
 		}
 	}
