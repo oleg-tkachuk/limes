@@ -2,6 +2,14 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.9](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.8...pgstore%2Fv0.85.9) (2026-12-02)
+
+### Bug Fixes
+
+* **pgstore:** name the types of the revocation calls' parameters ([bfec11b](https://github.com/oleg-tkachuk/limes/commit/bfec11bc86b7da0bbc7beb990f1393058e406aae))
+* **pgstore:** refuse a version table another role can change or empty ([521512c](https://github.com/oleg-tkachuk/limes/commit/521512ce9edf1991fec6b6c1457fe603ed92de8c))
+* **pgstore:** revoke everything a runtime role holds on the version table ([1093c93](https://github.com/oleg-tkachuk/limes/commit/1093c937a835d07d406f7cf185c1a1c8b6c2fa87))
+
 ## [0.85.8](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.7...pgstore%2Fv0.85.8) (2026-12-02)
 
 ### Bug Fixes
