@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -92,7 +93,8 @@ type Options struct {
 // verifies again what was revoked. It waits for the version table's lock no
 // longer than pgschema.VersionLockTimeout, nor reads the version waiting
 // longer, and refuses, with limes.ErrInvalidConfig, a table another session
-// holds past it.
+// holds past it. It waits for the migration lock until ctx ends, and then
+// names the sessions holding it: any role that can connect can take it.
 //
 // Migration 014, which pgstore v0.31.0 brought, now builds its three indexes
 // CONCURRENTLY, outside a transaction, holding no writes, as every later
@@ -420,12 +422,55 @@ func takeLock(ctx context.Context, conn *pgx.Conn) error {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return ctx.Err()
+			return lockHolders(ctx, conn, ctx.Err())
 		case <-timer.C:
 		}
 		pause = min(2*pause, lockRetryMax)
 	}
 }
+
+// lockHolders is err, from a wait for the migration lock that ended with
+// ctx, with the sessions holding the lock named: any role that can connect
+// can take its key, and one that keeps it holds every run off. A failure to
+// look them up leaves err as it is.
+func lockHolders(ctx context.Context, conn *pgx.Conn, err error) error {
+	lookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
+	defer cancel()
+	rows, qerr := conn.Query(lookCtx, sqlLockHolders, migrationLock)
+	if qerr != nil {
+		return err
+	}
+	holders, qerr := pgx.CollectRows(rows, pgx.RowTo[string])
+	if qerr != nil || len(holders) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w; held by %s", err, strings.Join(holders, ", "))
+}
+
+// advisoryLockType and advisoryInt8Key are pg_locks.locktype of an advisory
+// lock and its objsubid when taken on one int8 key, which pg_locks splits
+// into classid, its high 32 bits, and objid, its low ones.
+const (
+	advisoryLockType = "advisory"
+	advisoryInt8Key  = "1"
+	advisoryKeyShift = "32"
+	// lockHoldersNamed is how many holders an error names at most: one
+	// session holds the key alone, but sessions may share it.
+	lockHoldersNamed = "8"
+)
+
+// sqlLockHolders describes each session holding the advisory lock on key
+// $1 in this database, where advisory locks are scoped, pg_locks showing
+// every database's: its backend, the role it connected as, and its
+// application, quoted, since the session sets both.
+const sqlLockHolders = `SELECT pg_catalog.format('pid %s (user %L, application %L)', l.pid, a.usename, a.application_name)
+  FROM pg_catalog.pg_locks l LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid OPERATOR(pg_catalog.=) l.pid
+ WHERE l.locktype OPERATOR(pg_catalog.=) '` + advisoryLockType + `' AND l.granted
+   AND l.database OPERATOR(pg_catalog.=) (SELECT d.oid FROM pg_catalog.pg_database d
+     WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database())
+   AND l.objsubid OPERATOR(pg_catalog.=) ` + advisoryInt8Key + `
+   AND ((l.classid::pg_catalog.int8 OPERATOR(pg_catalog.<<) ` + advisoryKeyShift + `) OPERATOR(pg_catalog.|) l.objid::pg_catalog.int8) OPERATOR(pg_catalog.=) $1::pg_catalog.int8
+ ORDER BY l.pid LIMIT ` + lockHoldersNamed
 
 // schemaVersion is the schema's version, and whether there is one to read
 // before the lock (sqlVersionReadable). The one error it returns is
