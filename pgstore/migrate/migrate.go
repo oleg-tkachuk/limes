@@ -48,8 +48,9 @@ type Options struct {
 // queries, running each migration not yet applied in order, then grants the
 // runtime roles opts names. It refuses a nil conn with limes.ErrInvalidRequest,
 // and a schema of its name owned by another role with ErrSchemaOwner, as it
-// does a version table another role owns, or one that carries a policy,
-// trigger or rule: their code would run as the role migrating. Run it
+// does a version table another role owns, or one that is not as Setup made
+// it (a policy, trigger, rule, constraint, default, index or child table on
+// it): their code would run as the role migrating. Run it
 // before the stores serve, as the role that owns the schema and its tables,
 // and before any migration of the consumer's that refers to its tables. ALTER
 // SCHEMA ... OWNER TO leaves each table with its old owner; REASSIGN OWNED BY
@@ -154,8 +155,7 @@ func ownSchema(ctx context.Context, conn *pgx.Conn) error {
 		return fmt.Errorf("version table owner: %w", err)
 	}
 	if !owned {
-		return fmt.Errorf("%w: %s is owned by another role than the one migrating, or carries a policy, trigger or rule; %s",
-			ErrSchemaOwner, versionTable, pgschema.NotOwnerRemedy)
+		return fmt.Errorf("%w: %s %s; %s", ErrSchemaOwner, versionTable, pgschema.NotOwnerMessage, pgschema.NotOwnerRemedy)
 	}
 	return nil
 }

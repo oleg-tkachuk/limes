@@ -1558,10 +1558,14 @@ stands in for the catalog's in a migration.
   migrating role, give it the schema's tables as well as the schema
   (`REASSIGN OWNED BY old TO new`): `ALTER SCHEMA ... OWNER TO` leaves
   each table with its old owner, and `migrate.Run` refuses, with
-  `ErrSchemaOwner`, a version table it does not own or one that carries a
-  policy, trigger or rule, whose code would run as the role migrating.
-  Ownership is the role's own, not its groups': a member of the owning
-  role migrates after `SET ROLE` to it.
+  `ErrSchemaOwner`, a version table it does not own or one that is not as
+  `ddl.Setup` made it (a policy, trigger, rule, constraint, default, other
+  column, index or child table on it), whose code would run as the role
+  migrating. Neither form of hand-over changes row-level security or what
+  other roles were granted: after it, disable row-level security on
+  `limes.schema_version`, drop what `ddl.Setup` did not make, and revoke
+  other roles' privileges on it. Ownership is the role's own, not its
+  groups': a member of the owning role migrates after `SET ROLE` to it.
 - The policies bind the owner too (`FORCE ROW LEVEL SECURITY`), and
   `migrate.Run` scopes each migration to every tenant. But the owner may
   turn them off, and a superuser or a `BYPASSRLS` role is never bound, so
@@ -1609,7 +1613,8 @@ transactional steps in one transaction: each opens by setting `READ
 COMMITTED`, which PostgreSQL takes only as a transaction's first statement.
 Each step scopes itself as `migrate.Run` would, first refuses a schema or
 version table the role applying it does not own, or a version table that
-carries a policy, trigger or rule (SQLSTATE `LM003`), then checks the
+is not as `ddl.Setup` made it (SQLSTATE `LM003`), checking again after it
+locks the table against any change until the step commits, then checks the
 version column's type (a domain over `int4` is rebound to it, any other type
 than `pg_catalog.int4` refused unread, SQLSTATE `LM002`), and records its
 version in `limes.schema_version`, so `CheckSchema` reads it and

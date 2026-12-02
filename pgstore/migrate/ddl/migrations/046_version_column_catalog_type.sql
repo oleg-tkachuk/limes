@@ -7,8 +7,9 @@
 -- rebinds a domain over it, which converts no value, and refuses any other
 -- type unread, since reading or converting it runs that type's own code.
 -- First it refuses a schema or version table the role applying it does not
--- own, or a version table carrying a policy, trigger or rule, whose code
--- would run as that role.
+-- own, or a version table that is not as Setup made it, whose code would
+-- run as that role; it checks again after locking the table against any
+-- change until the step commits.
 
 DO $limes_version$
 BEGIN
@@ -19,13 +20,57 @@ BEGIN
       AND pg_catalog.pg_get_userbyid(c.relowner) OPERATOR(pg_catalog.=) current_user
    AND c.relkind OPERATOR(pg_catalog.=) 'r'
    AND NOT c.relrowsecurity
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits i
+     WHERE i.inhrelid OPERATOR(pg_catalog.=) c.oid OR i.inhparent OPERATOR(pg_catalog.=) c.oid)
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_trigger g
      WHERE g.tgrelid OPERATOR(pg_catalog.=) c.oid AND NOT g.tgisinternal)
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_rewrite r
-     WHERE r.ev_class OPERATOR(pg_catalog.=) c.oid)) THEN
+     WHERE r.ev_class OPERATOR(pg_catalog.=) c.oid)
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint k
+     WHERE k.conrelid OPERATOR(pg_catalog.=) c.oid
+       AND k.contype OPERATOR(pg_catalog.<>) 'p'
+       AND k.contype OPERATOR(pg_catalog.<>) 'n')
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_index x
+     WHERE x.indrelid OPERATOR(pg_catalog.=) c.oid
+       AND NOT x.indisprimary)
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
+     WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
+       AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
+       AND (a.attname OPERATOR(pg_catalog.<>) 'version' OR a.atthasdef
+         OR a.attgenerated OPERATOR(pg_catalog.<>) ''))) THEN
     RAISE EXCEPTION USING ERRCODE = 'LM003',
-      MESSAGE = 'limes or limes.schema_version is not owned by the role migrating, or the table carries a policy, trigger or rule',
-      HINT = 'migrate as the owning role (SET ROLE), or give the schema and its tables to the role migrating (ALTER SCHEMA ... OWNER TO, ALTER TABLE ... OWNER TO, REASSIGN OWNED BY) and drop the policies, triggers and rules the version table carries';
+      MESSAGE = 'limes or limes.schema_version is not owned by the role migrating, or is not as Setup made it',
+      HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, drop every policy, trigger, rule, constraint, default, column, index and child table Setup did not make, and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named)';
+  END IF;
+  LOCK TABLE ONLY limes.schema_version IN SHARE ROW EXCLUSIVE MODE;
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+    WHERE c.oid OPERATOR(pg_catalog.=) 'limes.schema_version'::pg_catalog.regclass
+      AND pg_catalog.pg_get_userbyid(n.nspowner) OPERATOR(pg_catalog.=) current_user
+      AND pg_catalog.pg_get_userbyid(c.relowner) OPERATOR(pg_catalog.=) current_user
+   AND c.relkind OPERATOR(pg_catalog.=) 'r'
+   AND NOT c.relrowsecurity
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits i
+     WHERE i.inhrelid OPERATOR(pg_catalog.=) c.oid OR i.inhparent OPERATOR(pg_catalog.=) c.oid)
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_trigger g
+     WHERE g.tgrelid OPERATOR(pg_catalog.=) c.oid AND NOT g.tgisinternal)
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_rewrite r
+     WHERE r.ev_class OPERATOR(pg_catalog.=) c.oid)
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint k
+     WHERE k.conrelid OPERATOR(pg_catalog.=) c.oid
+       AND k.contype OPERATOR(pg_catalog.<>) 'p'
+       AND k.contype OPERATOR(pg_catalog.<>) 'n')
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_index x
+     WHERE x.indrelid OPERATOR(pg_catalog.=) c.oid
+       AND NOT x.indisprimary)
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
+     WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
+       AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
+       AND (a.attname OPERATOR(pg_catalog.<>) 'version' OR a.atthasdef
+         OR a.attgenerated OPERATOR(pg_catalog.<>) ''))) THEN
+    RAISE EXCEPTION USING ERRCODE = 'LM003',
+      MESSAGE = 'limes or limes.schema_version is not owned by the role migrating, or is not as Setup made it',
+      HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, drop every policy, trigger, rule, constraint, default, column, index and child table Setup did not make, and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named)';
   END IF;
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
     WHERE a.attrelid OPERATOR(pg_catalog.=) 'limes.schema_version'::pg_catalog.regclass
