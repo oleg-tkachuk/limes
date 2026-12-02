@@ -255,12 +255,14 @@ func (s *Store) GetRecord(ctx context.Context, id uuid.UUID) (limes.Record, erro
 
 // sqlIsRevoked asks limes.is_revoked (migrate/ddl/migrations/004_revocation_checks.sql)
 // in one statement, outside any transaction: one round trip on the path
-// every request takes.
-const sqlIsRevoked = `SELECT self, deepest, in_chain FROM limes.is_revoked($1, $2)`
+// every request takes. Its parameters name their types, so the function's
+// exact signature wins over any overload in schema limes: an argument of
+// unknown type would resolve to one taking text.
+const sqlIsRevoked = `SELECT self, deepest, in_chain FROM limes.is_revoked($1::pg_catalog.uuid, $2::pg_catalog.int4)`
 
 // sqlRevocationLineage asks limes.revocation_lineage
 // (migrate/ddl/migrations/018_revocation_lineage.sql), as sqlIsRevoked asks is_revoked.
-const sqlRevocationLineage = `SELECT self, deepest, in_chain, ancestors, known FROM limes.revocation_lineage($1, $2)`
+const sqlRevocationLineage = `SELECT self, deepest, in_chain, ancestors, known FROM limes.revocation_lineage($1::pg_catalog.uuid, $2::pg_catalog.int4)`
 
 // IsRevoked answers for the capability and every ancestor still on record,
 // across every tenant whatever the call's scope, in one round trip: the
@@ -547,7 +549,7 @@ func (s *Store) ListByPrincipal(ctx context.Context, req limes.ListByPrincipalRe
 const (
 	// sqlIsBiscuitRevoked asks limes.is_biscuit_revoked in one statement,
 	// as sqlIsRevoked does.
-	sqlIsBiscuitRevoked = `SELECT limes.is_biscuit_revoked($1)`
+	sqlIsBiscuitRevoked = `SELECT limes.is_biscuit_revoked($1::pg_catalog.bytea[])`
 
 	sqlRevokeBiscuit = `
 INSERT INTO limes.biscuit_revocations (revocation_id, capability_id, tenant_id, revoked_at, note, actor)
