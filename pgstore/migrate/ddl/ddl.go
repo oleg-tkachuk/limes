@@ -339,8 +339,8 @@ func Grants(roles []string) ([]string, error) {
 			"GRANT USAGE ON SCHEMA "+schemaName+" TO "+role,
 			"GRANT "+tablePrivileges+" ON ALL TABLES IN SCHEMA "+schemaName+" TO "+role,
 			// The version table is the migrator's; a runtime role only
-			// reads it.
-			"REVOKE "+tablePrivileges+" ON "+versions+" FROM "+role,
+			// reads it, whatever else it was granted on it before.
+			"REVOKE ALL ON "+versions+" FROM "+role,
 			"GRANT SELECT ON "+versions+" TO "+role,
 			// The schema's functions: the policies' scope checks and the
 			// revocation checks, which no other role may call.
