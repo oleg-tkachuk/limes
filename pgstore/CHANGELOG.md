@@ -2,6 +2,13 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.10](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.9...pgstore%2Fv0.85.10) (2026-12-02)
+
+### Bug Fixes
+
+* **pgstore:** bound the version table's lock and refuse an identity version ([81658a7](https://github.com/oleg-tkachuk/limes/commit/81658a7329d79db56f82d15a1e8648e7451f63c7))
+* **pgstore:** refuse a store table or sequence left unlogged ([c8c4186](https://github.com/oleg-tkachuk/limes/commit/c8c4186d58c6ace8b4484b45171cb64cccb70ab6))
+
 ## [0.85.9](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.8...pgstore%2Fv0.85.9) (2026-12-02)
 
 ### Bug Fixes
