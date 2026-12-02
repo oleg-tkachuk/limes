@@ -3230,7 +3230,7 @@ Grants are the statements that give each runtime role what the stores need of th
 func Setup() string
 ```
 
-Setup is the SQL a consumer's tool runs once, before the first Step: it creates the schema and the version table at version 0, and refuses a version column of a type other than the catalog's int4 or a domain over it, as every Step does first. Run it as the role that owns the schema and applies the steps.
+Setup is the SQL a consumer's tool runs once, before the first Step: it creates the schema and the version table at version 0, takes back every privilege but SELECT that the running role's default privileges give another role on a version table it creates, and refuses a version column of a type other than the catalog's int4 or a domain over it, as every Step does first. Run it as the role that owns the schema and applies the steps.
 
 <sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>
 <a id="ddl.Version"></a>

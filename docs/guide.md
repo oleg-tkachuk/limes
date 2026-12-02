@@ -1564,7 +1564,9 @@ stands in for the catalog's in a migration.
   foreign key referencing it, a type it is a typed table of, unlogged, or a
   privilege other than `SELECT` another role holds on it), whose code would
   run as the role migrating, or which would let another role change or
-  remove the version. Nor does it wait longer than five seconds for the
+  remove the version. On the version table it creates, `ddl.Setup` takes
+  back every privilege but `SELECT` that the migrating role's default
+  privileges give another role. Nor does it wait longer than five seconds for the
   table's lock: a session holding one past that, which only a role with
   writes on the table can, is refused rather than waited on. Neither form of hand-over changes row-level security,
   persistence or what other roles were granted: after it, disable row-level

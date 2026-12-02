@@ -250,9 +250,40 @@ var migrationName = regexp.MustCompile(`^(\d+)_.+\.sql$`)
 // goes before the first version is written, on a table an earlier Setup
 // made.
 const sqlSetupVersion = `CREATE SCHEMA IF NOT EXISTS ` + schema + `;
-CREATE TABLE IF NOT EXISTS ` + versionTable + `(version pg_catalog.int4 NOT NULL PRIMARY KEY);
+` + sqlCreateVersionTable + `
 ` + sqlVersionGuard + `
 ` + sqlSetupFirstVersion
+
+// sqlCreateVersionTable creates the version table when there is none, and
+// takes back from every other role each privilege but SELECT that the
+// creating role's default privileges gave it on the new table: the guard
+// refuses those (pgschema.VersionTableOwn), and they would otherwise refuse
+// a fresh install by a role whose defaults give an application role DML on
+// every table, as ddl.Grants sets in the store's schema. A table that was
+// already there is left to the guard.
+const sqlCreateVersionTable = `DO $limes_setup$
+DECLARE
+  p record;
+BEGIN
+  IF pg_catalog.to_regclass('` + versionTable + `') IS NULL THEN
+    CREATE TABLE ` + versionTable + `(version pg_catalog.int4 NOT NULL PRIMARY KEY);
+    FOR p IN SELECT a.grantee, a.privilege_type
+      FROM pg_catalog.pg_class c, pg_catalog.aclexplode(c.relacl) a
+      WHERE c.oid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass
+        AND a.grantee OPERATOR(pg_catalog.<>) c.relowner
+        AND a.privilege_type OPERATOR(pg_catalog.<>) '` + pgschema.PrivilegeSelect + `'
+    LOOP
+      EXECUTE pg_catalog.format('REVOKE %s ON ` + versionTable + ` FROM %s CASCADE', p.privilege_type,
+        CASE WHEN p.grantee OPERATOR(pg_catalog.=) ` + aclPublicGrantee + `::pg_catalog.oid THEN 'PUBLIC'
+          ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.grantee)) END);
+    END LOOP;
+  END IF;
+END
+$limes_setup$;`
+
+// aclPublicGrantee is aclexplode's grantee of a privilege given to PUBLIC,
+// every role.
+const aclPublicGrantee = "0"
 
 // sqlSetupFirstVersion writes version 0 into an empty version table. Like a
 // step's record it locks the table and checks it again first, in one
@@ -276,7 +307,9 @@ END
 $limes_version$;`
 
 // Setup is the SQL a consumer's tool runs once, before the first Step: it
-// creates the schema and the version table at version 0, and refuses a
+// creates the schema and the version table at version 0, takes back every
+// privilege but SELECT that the running role's default privileges give
+// another role on a version table it creates, and refuses a
 // version column of a type other than the catalog's int4 or a domain over
 // it, as every Step does first. Run it as the role that owns the schema and
 // applies the steps.

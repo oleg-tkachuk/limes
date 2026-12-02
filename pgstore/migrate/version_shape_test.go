@@ -420,8 +420,8 @@ func splitSetup(t *testing.T) (head, guard, tail string) {
 	return setup[:start], setup[start:end], setup[end:]
 }
 
-// guardOpen and guardClose begin and end each statement of the store's own
-// that is a DO block.
+// guardOpen and guardClose begin and end each of the store's DO blocks
+// that checks the version table; the one creating it is tagged apart.
 const (
 	guardOpen  = "DO $limes_version$"
 	guardClose = "$limes_version$;"
