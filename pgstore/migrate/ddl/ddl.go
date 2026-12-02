@@ -250,9 +250,40 @@ var migrationName = regexp.MustCompile(`^(\d+)_.+\.sql$`)
 // goes before the first version is written, on a table an earlier Setup
 // made.
 const sqlSetupVersion = `CREATE SCHEMA IF NOT EXISTS ` + schema + `;
-CREATE TABLE IF NOT EXISTS ` + versionTable + `(version pg_catalog.int4 NOT NULL PRIMARY KEY);
+` + sqlCreateVersionTable + `
 ` + sqlVersionGuard + `
 ` + sqlSetupFirstVersion
+
+// sqlCreateVersionTable creates the version table when there is none, and
+// takes back from every other role each privilege but SELECT that the
+// creating role's default privileges gave it on the new table: the guard
+// refuses those (pgschema.VersionTableOwn), and they would otherwise refuse
+// a fresh install by a role whose defaults give an application role DML on
+// every table, as ddl.Grants sets in the store's schema. A table that was
+// already there is left to the guard.
+const sqlCreateVersionTable = `DO $limes_setup$
+DECLARE
+  p record;
+BEGIN
+  IF pg_catalog.to_regclass('` + versionTable + `') IS NULL THEN
+    CREATE TABLE ` + versionTable + `(version pg_catalog.int4 NOT NULL PRIMARY KEY);
+    FOR p IN SELECT a.grantee, a.privilege_type
+      FROM pg_catalog.pg_class c, pg_catalog.aclexplode(c.relacl) a
+      WHERE c.oid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass
+        AND a.grantee OPERATOR(pg_catalog.<>) c.relowner
+        AND a.privilege_type OPERATOR(pg_catalog.<>) '` + pgschema.PrivilegeSelect + `'
+    LOOP
+      EXECUTE pg_catalog.format('REVOKE %s ON ` + versionTable + ` FROM %s CASCADE', p.privilege_type,
+        CASE WHEN p.grantee OPERATOR(pg_catalog.=) ` + aclPublicGrantee + `::pg_catalog.oid THEN 'PUBLIC'
+          ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.grantee)) END);
+    END LOOP;
+  END IF;
+END
+$limes_setup$;`
+
+// aclPublicGrantee is aclexplode's grantee of a privilege given to PUBLIC,
+// every role.
+const aclPublicGrantee = "0"
 
 // sqlSetupFirstVersion writes version 0 into an empty version table. Like a
 // step's record it locks the table and checks it again first, in one
@@ -276,7 +307,9 @@ END
 $limes_version$;`
 
 // Setup is the SQL a consumer's tool runs once, before the first Step: it
-// creates the schema and the version table at version 0, and refuses a
+// creates the schema and the version table at version 0, takes back every
+// privilege but SELECT that the running role's default privileges give
+// another role on a version table it creates, and refuses a
 // version column of a type other than the catalog's int4 or a domain over
 // it, as every Step does first. Run it as the role that owns the schema and
 // applies the steps.
@@ -359,6 +392,34 @@ func quoteIdentifier(parts ...string) string {
 	return strings.Join(quoted, ".")
 }
 
+// VersionGrants are the statements of Grants that leave each runtime role
+// reads alone of the version table, whatever else it was granted on it
+// before, at the table's level or its column's. Run them in one transaction,
+// as the table's owner. It refuses a name that is not one role
+// (CheckRuntimeRoles).
+func VersionGrants(roles []string) ([]string, error) {
+	if err := CheckRuntimeRoles(roles); err != nil {
+		return nil, err
+	}
+	var stmts []string
+	for _, r := range roles {
+		stmts = append(stmts, versionGrants(r)...)
+	}
+	return stmts, nil
+}
+
+// versionGrants are VersionGrants for one role: the version table is the
+// migrator's, and a runtime role only reads it. Revoking a privilege on a
+// table revokes it on each of its columns too.
+func versionGrants(r string) []string {
+	versions := quoteIdentifier(schema, versionTableName)
+	role := quoteIdentifier(r)
+	return []string{
+		"REVOKE ALL ON " + versions + " FROM " + role,
+		"GRANT SELECT ON " + versions + " TO " + role,
+	}
+}
+
 // Grants are the statements that give each runtime role what the stores
 // need of the schema: USAGE on it, SELECT, INSERT, UPDATE and DELETE on its
 // tables, SELECT alone on the version table, EXECUTE on its functions,
@@ -371,17 +432,14 @@ func Grants(roles []string) ([]string, error) {
 		return nil, err
 	}
 	schemaName := quoteIdentifier(schema)
-	versions := quoteIdentifier(schema, versionTableName)
 	var stmts []string
 	for _, r := range roles {
 		role := quoteIdentifier(r)
 		stmts = append(stmts,
 			"GRANT USAGE ON SCHEMA "+schemaName+" TO "+role,
-			"GRANT "+tablePrivileges+" ON ALL TABLES IN SCHEMA "+schemaName+" TO "+role,
-			// The version table is the migrator's; a runtime role only
-			// reads it, whatever else it was granted on it before.
-			"REVOKE ALL ON "+versions+" FROM "+role,
-			"GRANT SELECT ON "+versions+" TO "+role,
+			"GRANT "+tablePrivileges+" ON ALL TABLES IN SCHEMA "+schemaName+" TO "+role)
+		stmts = append(stmts, versionGrants(r)...)
+		stmts = append(stmts,
 			// The schema's functions: the policies' scope checks and the
 			// revocation checks, which no other role may call.
 			"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA "+schemaName+" TO "+role,

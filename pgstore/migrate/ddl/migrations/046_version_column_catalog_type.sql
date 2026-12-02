@@ -65,7 +65,7 @@ BEGIN
   EXCEPTION WHEN lock_not_available THEN
     RAISE EXCEPTION USING ERRCODE = 'LM005',
       MESSAGE = 'limes.schema_version is locked by another session',
-      HINT = 'end the session holding a lock on it (pg_locks), or revoke the writes its role holds on it, then migrate again';
+      HINT = 'end the session holding a lock on it, or waiting for one (pg_locks): a vacuum waiting on wait_event BufferPin is held up by the sessions reading the table, which pg_blocking_pids does not show, and ending a session of another role takes a superuser or pg_signal_backend; then migrate again';
   END;
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace

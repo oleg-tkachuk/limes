@@ -208,8 +208,8 @@ func TestARuntimeRolesViewOfTheVersionStopsNoLaterStep(t *testing.T) {
 	if err := runAll(ctx, conn, later); err != nil {
 		t.Fatalf("steps past a runtime role's view of the version: %v", err)
 	}
-	if v, ok := schemaVersion(ctx, conn); !ok || v != len(later) {
-		t.Errorf("version = %d (read %v), want %d", v, ok, len(later))
+	if v, ok, err := schemaVersion(ctx, conn); err != nil || !ok || v != len(later) {
+		t.Errorf("version = %d (read %v, %v), want %d", v, ok, err, len(later))
 	}
 }
 
@@ -335,8 +335,8 @@ func TestStepsRunAStatementAtATimeOverTheExtendedProtocol(t *testing.T) {
 			}
 		}
 	}
-	if v, ok := schemaVersion(ctx, conn); !ok || v != len(steps) {
-		t.Errorf("version = %d (read %v), want %d", v, ok, len(steps))
+	if v, ok, err := schemaVersion(ctx, conn); err != nil || !ok || v != len(steps) {
+		t.Errorf("version = %d (read %v, %v), want %d", v, ok, err, len(steps))
 	}
 }
 

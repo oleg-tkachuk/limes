@@ -10,7 +10,7 @@ The store contracts and the stores limes ships: in memory and PostgreSQL. Part o
 | [`github.com/oleg-tkachuk/limes/memstore`](#memstore) | 6 declarations |
 | [`github.com/oleg-tkachuk/limes/pgstore`](#pgstore) | 34 declarations |
 | [`github.com/oleg-tkachuk/limes/pgstore/migrate`](#migrate) | 6 declarations |
-| [`github.com/oleg-tkachuk/limes/pgstore/migrate/ddl`](#ddl) | 7 declarations |
+| [`github.com/oleg-tkachuk/limes/pgstore/migrate/ddl`](#ddl) | 8 declarations |
 
 <a id="limes"></a>
 
@@ -3062,7 +3062,7 @@ Run brings the store's schema up to the one this version of the package queries,
 
 It holds a session advisory lock while it migrates, so replicas starting together migrate once, and creates nothing before it holds it. The lock is the one every migration run by github.com/jackc/tern takes, as earlier versions of Run did. Run asks for it again after a pause rather than waiting on it in a statement, which would hold a snapshot that a concurrent index build under the lock waits on: the two would deadlock. It is reentrant within one session, so a consumer migrating with tern runs Run on the connection its own run holds, never on a second one, which would wait on that run for ever. A consumer with another migration tool runs Run before it, or applies Steps with that tool instead.
 
-Run applies Steps as a tool does, its session's search path pinned to the catalog from its first statement to its last and its own path put back after, so no function, operator or type a role creates on the owner's path, whatever sets it — the session, the role, the database — stands in for the catalog's in a migration, in the version record or in the lock. It reads the version before the lock only from a table of its own schema whose column is the catalog's int4, and refuses, with limes.ErrInvalidConfig, a version column of any other type than that or a domain over it, unread: reading or converting it would run that type's own code as the role migrating. It refuses too, with limes.ErrInvalidConfig and the name of each, a table or sequence of the store left unlogged, on every run, a store already migrated included: crash recovery and a failover empty one, and an emptied revocation table verifies again what was revoked. It waits for the version table's lock no longer than pgschema.VersionLockTimeout, and refuses, with limes.ErrInvalidConfig, a table another session holds past it.
+Run applies Steps as a tool does, its session's search path pinned to the catalog from its first statement to its last and its own path put back after, so no function, operator or type a role creates on the owner's path, whatever sets it — the session, the role, the database — stands in for the catalog's in a migration, in the version record or in the lock. It reads the version before the lock only from a table of its own schema whose column is the catalog's int4, and refuses, with limes.ErrInvalidConfig, a version column of any other type than that or a domain over it, unread: reading or converting it would run that type's own code as the role migrating. It refuses too, with limes.ErrInvalidConfig and the name of each, a table or sequence of the store left unlogged, on every run, a store already migrated included: crash recovery and a failover empty one, and an emptied revocation table verifies again what was revoked. It waits for the version table's lock no longer than pgschema.VersionLockTimeout, nor reads the version waiting longer, and refuses, with limes.ErrInvalidConfig, a table another session holds past it. It waits for the migration lock until ctx ends, and then names the sessions holding it: any role that can connect can take it.
 
 Migration 014, which pgstore v0.31.0 brought, now builds its three indexes CONCURRENTLY, outside a transaction, holding no writes, as every later migration that indexes an existing table does, so a Run at startup holds none. Its first form, in v0.31.0 and the releases up to the one that changed it, built them with a plain CREATE INDEX, which held writes to limes.capabilities and limes.revocations for some seconds on a million records; a store that ran that one has the indexes, and Run does not run 014 there again.
 
@@ -3101,6 +3101,9 @@ type Options struct {
 	// which no other role has — USAGE on its sequences, and the same on
 	// every table and sequence a later migration creates (ddl.Grants). An
 	// empty name, or "public" in any case, is refused (ddl.CheckRuntimeRoles). Granting is idempotent, so each Run grants again.
+	// Under the migration lock, before it checks the version table, Run
+	// takes back what they hold on it but SELECT (ddl.VersionGrants), so a
+	// write granted to one of them before an upgrade is not refused.
 	// Empty: Run grants nothing, and the roles are the consumer's to grant
 	// (Grants).
 	RuntimeRoles []string
@@ -3230,7 +3233,7 @@ Grants are the statements that give each runtime role what the stores need of th
 func Setup() string
 ```
 
-Setup is the SQL a consumer's tool runs once, before the first Step: it creates the schema and the version table at version 0, and refuses a version column of a type other than the catalog's int4 or a domain over it, as every Step does first. Run it as the role that owns the schema and applies the steps.
+Setup is the SQL a consumer's tool runs once, before the first Step: it creates the schema and the version table at version 0, takes back every privilege but SELECT that the running role's default privileges give another role on a version table it creates, and refuses a version column of a type other than the catalog's int4 or a domain over it, as every Step does first. Run it as the role that owns the schema and applies the steps.
 
 <sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>
 <a id="ddl.Version"></a>
@@ -3242,6 +3245,17 @@ func Version() int
 ```
 
 Version is the last migration's: the version a schema is at once every step has run, and the one pgstore.CheckSchema expects. A vendored copy that a newer pgstore outgrew is behind it. A function, not a constant, so that a release adding a migration changes the value, not the API.
+
+<sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>
+<a id="ddl.VersionGrants"></a>
+
+### ddl.VersionGrants
+
+```go
+func VersionGrants(roles []string) ([]string, error)
+```
+
+VersionGrants are the statements of Grants that leave each runtime role reads alone of the version table, whatever else it was granted on it before, at the table's level or its column's. Run them in one transaction, as the table's owner. It refuses a name that is not one role (CheckRuntimeRoles).
 
 <sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>
 <a id="ddl.Step"></a>

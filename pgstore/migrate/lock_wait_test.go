@@ -3,6 +3,8 @@ package migrate
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,3 +142,43 @@ func TestARunWaitingForTheLockStopsWithItsContext(t *testing.T) {
 		t.Error("Run that never held the lock created the schema")
 	}
 }
+
+// squatterApp is the application_name of a session that holds the
+// migration lock and never gives it back.
+const squatterApp = "limes_lock_squatter"
+
+// A run whose context ends while another session holds the migration lock
+// names that session, its backend and its application, so the operator
+// can find it: any role that can connect can take the key.
+func TestARunLeftWaitingNamesTheLocksHolder(t *testing.T) {
+	conn := freshConn(t)
+	holder := lockHolder(t, conn)
+	if _, err := holder.Exec(t.Context(), "SET application_name TO "+squatterApp); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere, err := pgx.Connect(t.Context(), ownerDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = elsewhere.Close(context.Background()) })
+	if _, err := elsewhere.Exec(t.Context(), sqlHoldLock, migrationLock); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), waitBudget)
+	defer cancel()
+	err = Run(ctx, conn, Options{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Run = %v, want its context's end", err)
+	}
+	for _, want := range []string{pidOf(holder), squatterApp} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Run = %v, want it to name the holder's %s", err, want)
+		}
+	}
+	if other := pidOf(elsewhere); strings.Contains(err.Error(), "pid "+other+" ") {
+		t.Errorf("Run = %v, names %s, which holds the key in another database", err, other)
+	}
+}
+
+// pidOf is conn's backend process ID as the error names it.
+func pidOf(conn *pgx.Conn) string { return strconv.FormatUint(uint64(conn.PgConn().PID()), 10) }

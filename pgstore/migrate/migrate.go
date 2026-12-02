@@ -11,8 +11,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -39,6 +41,9 @@ type Options struct {
 	// which no other role has — USAGE on its sequences, and the same on
 	// every table and sequence a later migration creates (ddl.Grants). An
 	// empty name, or "public" in any case, is refused (ddl.CheckRuntimeRoles). Granting is idempotent, so each Run grants again.
+	// Under the migration lock, before it checks the version table, Run
+	// takes back what they hold on it but SELECT (ddl.VersionGrants), so a
+	// write granted to one of them before an upgrade is not refused.
 	// Empty: Run grants nothing, and the roles are the consumer's to grant
 	// (Grants).
 	RuntimeRoles []string
@@ -86,8 +91,10 @@ type Options struct {
 // store left unlogged, on every run, a store already migrated included:
 // crash recovery and a failover empty one, and an emptied revocation table
 // verifies again what was revoked. It waits for the version table's lock no
-// longer than pgschema.VersionLockTimeout, and refuses, with
-// limes.ErrInvalidConfig, a table another session holds past it.
+// longer than pgschema.VersionLockTimeout, nor reads the version waiting
+// longer, and refuses, with limes.ErrInvalidConfig, a table another session
+// holds past it. It waits for the migration lock until ctx ends, and then
+// names the sessions holding it: any role that can connect can take it.
 //
 // Migration 014, which pgstore v0.31.0 brought, now builds its three indexes
 // CONCURRENTLY, outside a transaction, holding no writes, as every later
@@ -138,7 +145,7 @@ func runPinned(ctx context.Context, conn *pgx.Conn, opts Options) error {
 	if err := refuseUnlogged(ctx, conn); err != nil {
 		return err
 	}
-	if err := migrateAllTenants(ctx, conn, func(ctx context.Context) error { return runSteps(ctx, conn, steps) }); err != nil {
+	if err := migrateAllTenants(ctx, conn, func(ctx context.Context) error { return runSteps(ctx, conn, steps, opts.RuntimeRoles) }); err != nil {
 		return err
 	}
 	return grant(ctx, conn, opts.RuntimeRoles)
@@ -149,8 +156,11 @@ func runPinned(ctx context.Context, conn *pgx.Conn, opts Options) error {
 // earlier by another role, which is that role's to change: it could drop or
 // replace the tables and policies Run puts in it, or put a view in place of
 // the version table that Run reads. It refuses a version table that is not
-// the role's own (versionTableOwn) for the same reason.
-func ownSchema(ctx context.Context, conn *pgx.Conn) error {
+// the role's own (versionTableOwn) for the same reason, after taking back
+// from the runtime roles, on a version table the role owns, what its grants
+// at the end of the run would (ddl.VersionGrants): a write an owner gave one
+// of them before an upgrade is the run's to remove, not to refuse.
+func ownSchema(ctx context.Context, conn *pgx.Conn, roles []string) error {
 	if _, err := conn.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS "+pgx.Identifier{schema}.Sanitize()); err != nil {
 		return fmt.Errorf("create schema: %w", err)
 	}
@@ -161,6 +171,9 @@ func ownSchema(ctx context.Context, conn *pgx.Conn) error {
 	if !owned {
 		return fmt.Errorf("%w: %s is owned by another role than the one migrating; %s", ErrSchemaOwner, schema, pgschema.NotOwnerRemedy)
 	}
+	if err := releaseVersionTable(ctx, conn, roles); err != nil {
+		return err
+	}
 	err := conn.QueryRow(ctx, sqlVersionTableOwn, versionTable).Scan(&owned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -170,6 +183,40 @@ func ownSchema(ctx context.Context, conn *pgx.Conn) error {
 	}
 	if !owned {
 		return fmt.Errorf("%w: %s %s; %s", ErrSchemaOwner, versionTable, pgschema.NotOwnerMessage, pgschema.NotOwnerRemedy)
+	}
+	return nil
+}
+
+// releaseVersionTable runs ddl.VersionGrants for roles on the version
+// table, in one transaction, when the role migrating owns it; a table it
+// does not own, or none, is left to the checks after it. Neither statement
+// runs code of the table's or of another role's.
+func releaseVersionTable(ctx context.Context, conn *pgx.Conn, roles []string) error {
+	stmts, err := ddl.VersionGrants(roles)
+	if err != nil || len(stmts) == 0 {
+		return err
+	}
+	var mine bool
+	err = conn.QueryRow(ctx, sqlVersionTableMine, versionTable).Scan(&mine)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("version table owner: %w", err)
+	}
+	if !mine {
+		return nil
+	}
+	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		for _, stmt := range stmts {
+			if _, err := tx.Exec(ctx, stmt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("migrate: take back the runtime roles' writes on the version table: %w", err)
 	}
 	return nil
 }
@@ -204,6 +251,12 @@ const (
 	// is one, is the migrating role's own (versionTableOwn); no row when
 	// there is none yet.
 	sqlVersionTableOwn = `SELECT ` + versionTableOwn + ` FROM pg_catalog.pg_class c
+ WHERE c.oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1::pg_catalog.text)::pg_catalog.oid`
+	// sqlVersionTableMine is whether the version table named $1, when there
+	// is one, is a table the migrating role owns, whatever else is on it; no
+	// row when there is none yet.
+	sqlVersionTableMine = `SELECT pg_catalog.pg_get_userbyid(c.relowner) OPERATOR(pg_catalog.=) current_user
+   AND c.relkind OPERATOR(pg_catalog.=) '` + pgschema.RelkindTable + `' FROM pg_catalog.pg_class c
  WHERE c.oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1::pg_catalog.text)::pg_catalog.oid`
 )
 
@@ -270,9 +323,9 @@ func refuseUnlogged(ctx context.Context, conn *pgx.Conn) error {
 }
 
 // errVersionBusy is Run finding the version table locked by another
-// session past the guard's lock timeout (pgschema.SQLStateVersionBusy): a
-// role with writes on it could otherwise hold every run off until its
-// context ends.
+// session past the guard's lock timeout (pgschema.SQLStateVersionBusy), or
+// past the same timeout when Run reads the version: a session holding it
+// could otherwise hold every run off until its context ends.
 var errVersionBusy = fmt.Errorf("%w: migrate: another session holds a lock on the version table", limes.ErrInvalidConfig)
 
 // guardRefusal is err, from Setup or a step, as the error Run returns: the
@@ -314,8 +367,12 @@ var errSchemaAhead = fmt.Errorf("%w: migrate: the schema is at a later version t
 // at the last step is left without taking the lock; nothing is created,
 // and no table of a schema not known to be the migrating role's is read,
 // before it is held.
-func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step) (err error) {
-	if v, ok := schemaVersion(ctx, conn); ok && v == len(steps) {
+func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step, roles []string) (err error) {
+	v, ok, err := schemaVersion(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if ok && v == len(steps) {
 		return nil
 	}
 	if err := takeLock(ctx, conn); err != nil {
@@ -329,14 +386,13 @@ func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step) (err error)
 			err = errors.Join(err, fmt.Errorf("release the migration lock, connection closed: %w", uerr))
 		}
 	}()
-	if err := ownSchema(ctx, conn); err != nil {
+	if err := ownSchema(ctx, conn, roles); err != nil {
 		return err
 	}
 	if _, err := conn.Exec(ctx, ddl.Setup()); err != nil {
 		return guardRefusal(fmt.Errorf("set up the version: %w", err))
 	}
-	var v int
-	if err := conn.QueryRow(ctx, sqlReadVersion).Scan(&v); err != nil {
+	if v, err = readVersion(ctx, conn); err != nil {
 		return fmt.Errorf("read the version: %w", err)
 	}
 	if v > len(steps) {
@@ -366,25 +422,89 @@ func takeLock(ctx context.Context, conn *pgx.Conn) error {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return ctx.Err()
+			return lockHolders(ctx, conn, ctx.Err())
 		case <-timer.C:
 		}
 		pause = min(2*pause, lockRetryMax)
 	}
 }
 
+// lockHolders is err, from a wait for the migration lock that ended with
+// ctx, with the sessions holding the lock named: any role that can connect
+// can take its key, and one that keeps it holds every run off. A failure to
+// look them up leaves err as it is.
+func lockHolders(ctx context.Context, conn *pgx.Conn, err error) error {
+	lookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
+	defer cancel()
+	rows, qerr := conn.Query(lookCtx, sqlLockHolders, migrationLock)
+	if qerr != nil {
+		return err
+	}
+	holders, qerr := pgx.CollectRows(rows, pgx.RowTo[string])
+	if qerr != nil || len(holders) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w; held by %s", err, strings.Join(holders, ", "))
+}
+
+// advisoryLockType and advisoryInt8Key are pg_locks.locktype of an advisory
+// lock and its objsubid when taken on one int8 key, which pg_locks splits
+// into classid, its high 32 bits, and objid, its low ones.
+const (
+	advisoryLockType = "advisory"
+	advisoryInt8Key  = "1"
+	advisoryKeyShift = "32"
+	// lockHoldersNamed is how many holders an error names at most: one
+	// session holds the key alone, but sessions may share it.
+	lockHoldersNamed = "8"
+)
+
+// sqlLockHolders describes each session holding the advisory lock on key
+// $1 in this database, where advisory locks are scoped, pg_locks showing
+// every database's: its backend, the role it connected as, and its
+// application, quoted, since the session sets both.
+const sqlLockHolders = `SELECT pg_catalog.format('pid %s (user %L, application %L)', l.pid, a.usename, a.application_name)
+  FROM pg_catalog.pg_locks l LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid OPERATOR(pg_catalog.=) l.pid
+ WHERE l.locktype OPERATOR(pg_catalog.=) '` + advisoryLockType + `' AND l.granted
+   AND l.database OPERATOR(pg_catalog.=) (SELECT d.oid FROM pg_catalog.pg_database d
+     WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database())
+   AND l.objsubid OPERATOR(pg_catalog.=) ` + advisoryInt8Key + `
+   AND ((l.classid::pg_catalog.int8 OPERATOR(pg_catalog.<<) ` + advisoryKeyShift + `) OPERATOR(pg_catalog.|) l.objid::pg_catalog.int8) OPERATOR(pg_catalog.=) $1::pg_catalog.int8
+ ORDER BY l.pid LIMIT ` + lockHoldersNamed
+
 // schemaVersion is the schema's version, and whether there is one to read
-// before the lock (sqlVersionReadable).
-func schemaVersion(ctx context.Context, conn *pgx.Conn) (int, bool) {
+// before the lock (sqlVersionReadable). The one error it returns is
+// errVersionBusy; any other failure to read leaves the version to the run
+// under the lock.
+func schemaVersion(ctx context.Context, conn *pgx.Conn) (int, bool, error) {
 	var readable bool
-	if err := conn.QueryRow(ctx, sqlVersionReadable, schema, versionTableName, pgschema.VersionColumn).Scan(&readable); err != nil || !readable {
-		return 0, false
+	scanned := conn.QueryRow(ctx, sqlVersionReadable, schema, versionTableName, pgschema.VersionColumn).Scan(&readable) == nil
+	if !scanned || !readable {
+		return 0, false, nil
 	}
+	v, err := readVersion(ctx, conn)
+	if errors.Is(err, errVersionBusy) {
+		return 0, false, err
+	}
+	return v, err == nil, nil
+}
+
+// readVersion reads the version waiting for the table's lock no longer
+// than pgschema.VersionLockTimeout, as the guard does, in a transaction of
+// its own that puts the session's lock_timeout back as it ends; a lock held
+// past it is errVersionBusy.
+func readVersion(ctx context.Context, conn *pgx.Conn) (int, error) {
 	var v int
-	if err := conn.QueryRow(ctx, sqlReadVersion).Scan(&v); err != nil {
-		return 0, false
+	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, sqlSetLocal, pgschema.SettingLockTimeout, pgschema.VersionLockTimeout); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, sqlReadVersion).Scan(&v)
+	})
+	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == pgerrcode.LockNotAvailable {
+		return 0, errs.Errorf("%w: %s %s; %s: %w", errVersionBusy, versionTable, pgschema.VersionBusyMessage, pgschema.VersionBusyRemedy, err)
 	}
-	return v, true
+	return v, err
 }
 
 // applyStep runs s as a tool does: SQL in a transaction of its own, or
@@ -406,8 +526,10 @@ func applyStep(ctx context.Context, conn *pgx.Conn, s ddl.Step) error {
 
 // sqlSetSession sets a setting for the rest of the session, and
 // sqlSettingNow reads one, empty when unset.
+// sqlSetLocal sets one for the rest of the transaction.
 const (
 	sqlSetSession = `SELECT pg_catalog.set_config($1, $2, false)`
+	sqlSetLocal   = `SELECT pg_catalog.set_config($1, $2, true)`
 	sqlSettingNow = `SELECT coalesce(pg_catalog.current_setting($1, true), '')`
 )
 
