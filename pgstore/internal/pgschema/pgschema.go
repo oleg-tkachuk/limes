@@ -162,6 +162,44 @@ const VersionTableShape = `c.relkind OPERATOR(pg_catalog.=) '` + RelkindTable + 
        AND p.grantee OPERATOR(pg_catalog.<>) c.relowner
        AND p.privilege_type OPERATOR(pg_catalog.<>) '` + PrivilegeSelect + `')`
 
+// ACLPublicGrantee is aclexplode's grantee of a privilege given to PUBLIC,
+// every role.
+const ACLPublicGrantee = "0"
+
+// VersionTableGrantees is, for the version table as pg_class c, the roles
+// other than its owner holding a privilege on it other than SELECT, at the
+// table's level or a column's, comma-separated and quoted as REVOKE takes
+// them, PUBLIC as itself; NULL when there is none. Every name is the
+// catalog's, in full.
+const VersionTableGrantees = `(SELECT pg_catalog.string_agg(DISTINCT g.name, ', ' ORDER BY g.name) FROM (
+    SELECT CASE WHEN p.grantee OPERATOR(pg_catalog.=) ` + ACLPublicGrantee + `::pg_catalog.oid THEN 'PUBLIC'
+      ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.grantee)) END AS name
+      FROM (SELECT x.grantee, x.privilege_type FROM pg_catalog.aclexplode(c.relacl) x
+            UNION ALL
+            SELECT y.grantee, y.privilege_type FROM pg_catalog.pg_attribute a, pg_catalog.aclexplode(a.attacl) y
+             WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid) p
+     WHERE p.grantee OPERATOR(pg_catalog.<>) c.relowner
+       AND p.privilege_type OPERATOR(pg_catalog.<>) '` + PrivilegeSelect + `') g)`
+
+// SQLVersionTableGrantees is VersionTableGrantees of the table named $1,
+// in one row: NULL when there is no such table either.
+const SQLVersionTableGrantees = `SELECT (SELECT ` + VersionTableGrantees + ` FROM pg_catalog.pg_class c
+ WHERE c.oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1::pg_catalog.text)::pg_catalog.oid)`
+
+// GranteesNamed begins the list of VersionTableGrantees a refusal of the
+// version table names after NotOwnerRemedy.
+const GranteesNamed = "the roles holding more than SELECT on it: "
+
+// Grantees is what a refusal of the version table appends to
+// NotOwnerRemedy for names, VersionTableGrantees read: nothing when it is
+// nil.
+func Grantees(names *string) string {
+	if names == nil {
+		return ""
+	}
+	return "; " + GranteesNamed + *names
+}
+
 // SQLUnlogged names, comma-separated, each table and sequence of the schema
 // $1 that is not logged; NULL when there is none, or no schema yet. It
 // leaves out the table $2, the version table, which VersionTableOwn refuses
@@ -228,4 +266,5 @@ const NotOwnerRemedy = "migrate as the owning role (SET ROLE), or give the schem
 	"SET LOGGED, REPLICA IDENTITY DEFAULT, NOT OF if it is a typed table, ALTER COLUMN version DROP IDENTITY if it is an identity column, " +
 	"drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, " +
 	"drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), " +
-	"and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named, then grant the runtime roles SELECT again)"
+	"and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and each role named, CASCADE for one that granted it onward, " +
+	"then grant the runtime roles SELECT again)"

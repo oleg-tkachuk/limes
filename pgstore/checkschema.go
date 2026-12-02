@@ -130,7 +130,11 @@ func checkShape(ctx context.Context, db DB) error {
 		return fmt.Errorf("pgstore: version table: %w", err)
 	}
 	if !shaped {
-		return fmt.Errorf("%w: %s %s; %s", ErrSchemaRefused, versionTable, pgschema.NotOwnerMessage, pgschema.NotOwnerRemedy)
+		var names *string
+		if err := db.QueryRow(ctx, pgschema.SQLVersionTableGrantees, versionTable).Scan(&names); err != nil {
+			return fmt.Errorf("pgstore: version table grantees: %w", err)
+		}
+		return fmt.Errorf("%w: %s %s; %s%s", ErrSchemaRefused, versionTable, pgschema.NotOwnerMessage, pgschema.NotOwnerRemedy, pgschema.Grantees(names))
 	}
 	var names *string
 	if err := db.QueryRow(ctx, pgschema.SQLUnlogged, schema, pgschema.VersionTableName).Scan(&names); err != nil {

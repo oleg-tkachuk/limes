@@ -3044,10 +3044,10 @@ Run migrates a database itself. A consumer with a migration tool of its own appl
 ### migrate.ErrSchemaOwner
 
 ```go
-var ErrSchemaOwner = fmt.Errorf("%w: migrate: the schema belongs to another role", limes.ErrInvalidConfig)
+var ErrSchemaOwner = fmt.Errorf("%w: migrate: the store's schema is another role's, or not as Setup made it", limes.ErrInvalidConfig)
 ```
 
-ErrSchemaOwner is Run finding the store's schema owned by another role than the one it runs as.
+ErrSchemaOwner is Run finding the store's schema or its version table owned by another role than the one it runs as, or the version table not as Setup made it: in its shape, or in what other roles hold on it.
 
 <sub>[pgstore/migrate/migrate.go](../../pgstore/migrate/migrate.go)</sub>
 <a id="migrate.Grants"></a>

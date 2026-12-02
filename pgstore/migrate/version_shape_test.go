@@ -500,3 +500,73 @@ func TestAnOpenReaderOfTheVersionStopsNoStep(t *testing.T) {
 		t.Errorf("Run while a reader holds its transaction open = %v", err)
 	}
 }
+
+// The roles a refusal of grants names: writerRole holds a write on the
+// version table with the right to grant it, and onwardRole the write
+// writerRole granted it.
+const (
+	writerRole = "limes_version_writer"
+	onwardRole = "limes_version_onward"
+)
+
+// remedyGrantedOnward and schemaElsewhere are words a refusal of grants
+// must and must not say: how to revoke a privilege granted onward, and that
+// the schema belongs to another role, which it does not.
+const (
+	remedyGrantedOnward = "granted it onward"
+	schemaElsewhere     = "belongs to another role"
+)
+
+// A version table refused for what other roles hold on it names each of
+// them, a role a grantee granted onward included, in Run's error and in the
+// hint a tool's Setup gets; says how to revoke a privilege granted onward;
+// does not say the schema is another role's; and the remedy clears it.
+func TestARefusalOfGrantsNamesTheirGrantees(t *testing.T) {
+	ctx := t.Context()
+	writer, onward := pgx.Identifier{writerRole}.Sanitize(), pgx.Identifier{onwardRole}.Sanitize()
+	for _, stmt := range []string{"DROP ROLE IF EXISTS " + onward, "DROP ROLE IF EXISTS " + writer, "CREATE ROLE " + writer, "CREATE ROLE " + onward} {
+		if _, err := owner.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = owner.Exec(context.Background(), "DROP ROLE IF EXISTS "+onward)
+		_, _ = owner.Exec(context.Background(), "DROP ROLE IF EXISTS "+writer)
+	})
+	conn := handOverShaped(t, shapeArm{name: "a write granted onward", sql: []string{
+		"GRANT USAGE ON SCHEMA " + schema + " TO " + writer,
+		"GRANT INSERT ON " + versionTable + " TO " + writer + " WITH GRANT OPTION",
+		"RESET ROLE", "SET ROLE " + writer,
+		"GRANT INSERT ON " + versionTable + " TO " + onward,
+		"RESET ROLE", "SET ROLE " + formerRole,
+	}})
+	t.Cleanup(func() {
+		_, _ = conn.Exec(context.Background(), "RESET ROLE")
+		_, _ = conn.Exec(context.Background(), "DROP OWNED BY "+onward+", "+writer)
+	})
+	err := Run(ctx, conn, Options{})
+	if !errors.Is(err, ErrSchemaOwner) {
+		t.Fatalf("Run = %v, want ErrSchemaOwner", err)
+	}
+	_, setupErr := conn.Exec(ctx, ddl.Setup())
+	var pgErr *pgconn.PgError
+	if !errors.As(setupErr, &pgErr) {
+		t.Fatalf("Setup = %v, want the guard's refusal", setupErr)
+	}
+	for _, said := range []struct{ what, text string }{{"Run", err.Error()}, {"Setup's hint", pgErr.Hint}} {
+		for _, want := range []string{writerRole, onwardRole, remedyGrantedOnward} {
+			if !strings.Contains(said.text, want) {
+				t.Errorf("%s = %q, want it to name %s", said.what, said.text, want)
+			}
+		}
+		if strings.Contains(said.text, schemaElsewhere) {
+			t.Errorf("%s = %q, says the schema %s", said.what, said.text, schemaElsewhere)
+		}
+	}
+	if _, err := conn.Exec(ctx, "REVOKE ALL ON "+versionTable+" FROM "+writer+" CASCADE"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(ctx, conn, Options{}); err != nil {
+		t.Errorf("Run after the remedy = %v", err)
+	}
+}

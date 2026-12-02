@@ -1578,7 +1578,9 @@ stands in for the catalog's in a migration.
   DEFAULT` and, for a typed table,
   `NOT OF`, drop what `ddl.Setup` did not make — another role's foreign key
   goes with the primary key, dropped `CASCADE` and added again — and revoke
-  other roles' privileges on it. `migrate.Run` takes back itself what the
+  other roles' privileges on it, `CASCADE` from a role that granted them
+  onward. The refusal names the roles holding more than `SELECT` on it.
+  `migrate.Run` takes back itself what the
   runtime roles it grants (`Options.RuntimeRoles`) hold on it but `SELECT`,
   before it checks the table. An empty `limes.schema_version` beside a
   built store is a lost version (an unlogged table emptied at a crash, a

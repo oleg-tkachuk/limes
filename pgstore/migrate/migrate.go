@@ -182,7 +182,11 @@ func ownSchema(ctx context.Context, conn *pgx.Conn, roles []string) error {
 		return fmt.Errorf("version table owner: %w", err)
 	}
 	if !owned {
-		return fmt.Errorf("%w: %s %s; %s", ErrSchemaOwner, versionTable, pgschema.NotOwnerMessage, pgschema.NotOwnerRemedy)
+		var names *string
+		if err := conn.QueryRow(ctx, pgschema.SQLVersionTableGrantees, versionTable).Scan(&names); err != nil {
+			return fmt.Errorf("version table grantees: %w", err)
+		}
+		return fmt.Errorf("%w: %s %s; %s%s", ErrSchemaOwner, versionTable, pgschema.NotOwnerMessage, pgschema.NotOwnerRemedy, pgschema.Grantees(names))
 	}
 	return nil
 }
@@ -570,9 +574,10 @@ func withSetting(ctx context.Context, conn *pgx.Conn, name, value, what string, 
 	return fn()
 }
 
-// ErrSchemaOwner is Run finding the store's schema owned by another role
-// than the one it runs as.
-var ErrSchemaOwner = fmt.Errorf("%w: migrate: the schema belongs to another role", limes.ErrInvalidConfig)
+// ErrSchemaOwner is Run finding the store's schema or its version table
+// owned by another role than the one it runs as, or the version table not
+// as Setup made it: in its shape, or in what other roles hold on it.
+var ErrSchemaOwner = fmt.Errorf("%w: migrate: the store's schema is another role's, or not as Setup made it", limes.ErrInvalidConfig)
 
 // sqlSchemaOwned is whether the role migrating owns the schema named $1.
 const sqlSchemaOwned = `SELECT pg_get_userbyid(nspowner) = current_user FROM pg_namespace WHERE nspname = $1`
