@@ -1623,8 +1623,10 @@ stands in for the catalog's in a migration.
   startup blocks none.
 - `CheckSchema` tells a readiness check whether the schema is at the
   version the package queries: `ErrSchemaMismatch` when it is behind
-  (`migrate.Run` has not run) or ahead (a later pgstore migrated).
-  `ReadSchemaVersion` reports both numbers (`Applied`, `Expected`), with no
+  (`migrate.Run` has not run) or ahead (a later pgstore migrated), and
+  `ErrSchemaRefused` for a store at that version that `migrate.Run` would
+  refuse: a version table not as `ddl.Setup` made it, or a table or sequence
+  left unlogged. `ReadSchemaVersion` reports both numbers (`Applied`, `Expected`), with no
   more than SELECT on the version table.
 
 **Another migration tool.** Hand it the steps from `pgstore/migrate/ddl`,

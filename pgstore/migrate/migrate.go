@@ -288,36 +288,16 @@ var errVersionLost = fmt.Errorf("%w: migrate: the version table holds no version
 // revoked before it and reset what the store counts.
 var errNotLogged = fmt.Errorf("%w: migrate: a table or sequence of the store is unlogged", limes.ErrInvalidConfig)
 
-// sqlUnlogged names, comma-separated, each table and sequence of the schema
-// $1 that is not logged; NULL when there is none, or no schema yet. It reads
-// only the catalog, so it runs before the lock and on a store already at the
-// last step, which Run otherwise leaves unread. It leaves out the version
-// table $2, which the version guard refuses unlogged (versionTableOwn) with
-// the rest of what the owner must undo on it.
-const sqlUnlogged = `SELECT pg_catalog.string_agg(c.oid::pg_catalog.regclass::pg_catalog.text, ', ' ORDER BY c.relname)
-  FROM pg_catalog.pg_class c
-  JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
- WHERE n.nspname OPERATOR(pg_catalog.=) $1::pg_catalog.name
-   AND c.relname OPERATOR(pg_catalog.<>) $2::pg_catalog.name
-   AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['` + pgschema.RelkindTable + `', '` + pgschema.RelkindPartitioned + `', '` + pgschema.RelkindSequence + `']::pg_catalog."char"[])
-   AND c.relpersistence OPERATOR(pg_catalog.<>) '` + pgschema.RelpersistencePermanent + `'`
-
-// notLoggedRemedy is what a refusal of unlogged relations tells the owner
-// to do. A logged table may not reference an unlogged one, so the tables
-// others reference go first.
-const notLoggedRemedy = "as their owner, ALTER TABLE ... SET LOGGED on each table, the tables others reference first, " +
-	"and ALTER SEQUENCE ... SET LOGGED on each sequence, then migrate again"
-
 // refuseUnlogged refuses a store whose schema holds an unlogged table or
 // sequence (errNotLogged), naming each: only an owner can leave one so, a
 // former one included, and the hand-over keeps it.
 func refuseUnlogged(ctx context.Context, conn *pgx.Conn) error {
 	var names *string
-	if err := conn.QueryRow(ctx, sqlUnlogged, schema, versionTableName).Scan(&names); err != nil {
+	if err := conn.QueryRow(ctx, pgschema.SQLUnlogged, schema, versionTableName).Scan(&names); err != nil {
 		return fmt.Errorf("migrate: unlogged relations: %w", err)
 	}
 	if names != nil {
-		return fmt.Errorf("%w: %s; %s", errNotLogged, *names, notLoggedRemedy)
+		return fmt.Errorf("%w: %s; %s", errNotLogged, *names, pgschema.NotLoggedRemedy)
 	}
 	return nil
 }

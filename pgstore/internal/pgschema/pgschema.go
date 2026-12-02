@@ -111,7 +111,13 @@ const (
 // OWNER TO keeps its tables' owners, and whatever they put on them. Every
 // name is the catalog's, in full.
 const VersionTableOwn = `pg_catalog.pg_get_userbyid(c.relowner) OPERATOR(pg_catalog.=) current_user
-   AND c.relkind OPERATOR(pg_catalog.=) '` + RelkindTable + `'
+   AND ` + VersionTableShape
+
+// VersionTableShape is VersionTableOwn without its owner: the version table
+// as pg_class c is exactly as Setup made it, whoever reads it. A runtime
+// role, which owns nothing, checks it with an owner of its own
+// (pgstore.CheckSchema).
+const VersionTableShape = `c.relkind OPERATOR(pg_catalog.=) '` + RelkindTable + `'
    AND NOT c.relrowsecurity
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits i
      WHERE i.inhrelid OPERATOR(pg_catalog.=) c.oid OR i.inhparent OPERATOR(pg_catalog.=) c.oid)
@@ -145,6 +151,25 @@ const VersionTableOwn = `pg_catalog.pg_get_userbyid(c.relowner) OPERATOR(pg_cata
      WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
        AND p.grantee OPERATOR(pg_catalog.<>) c.relowner
        AND p.privilege_type OPERATOR(pg_catalog.<>) '` + PrivilegeSelect + `')`
+
+// SQLUnlogged names, comma-separated, each table and sequence of the schema
+// $1 that is not logged; NULL when there is none, or no schema yet. It
+// leaves out the table $2, the version table, which VersionTableOwn refuses
+// unlogged with the rest of what the owner must undo on it. It reads only
+// the catalog, and names every relation of it in full.
+const SQLUnlogged = `SELECT pg_catalog.string_agg(c.oid::pg_catalog.regclass::pg_catalog.text, ', ' ORDER BY c.relname)
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+ WHERE n.nspname OPERATOR(pg_catalog.=) $1::pg_catalog.name
+   AND c.relname OPERATOR(pg_catalog.<>) $2::pg_catalog.name
+   AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['` + RelkindTable + `', '` + RelkindPartitioned + `', '` + RelkindSequence + `']::pg_catalog."char"[])
+   AND c.relpersistence OPERATOR(pg_catalog.<>) '` + RelpersistencePermanent + `'`
+
+// NotLoggedRemedy is what a refusal of unlogged relations tells the owner
+// to do. A logged table may not reference an unlogged one, so the tables
+// others reference go first.
+const NotLoggedRemedy = "as their owner, ALTER TABLE ... SET LOGGED on each table, the tables others reference first, " +
+	"and ALTER SEQUENCE ... SET LOGGED on each sequence, then migrate again"
 
 // RelpersistencePermanent is pg_class.relpersistence of a logged table,
 // one PostgreSQL keeps through a crash and sends to its standbys.

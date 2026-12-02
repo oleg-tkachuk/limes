@@ -100,9 +100,42 @@ SELECT
     OR EXISTS (SELECT 1 FROM serving s, pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) p.pronamespace
                WHERE n.nspname OPERATOR(pg_catalog.=) $1::pg_catalog.name AND pg_catalog.pg_has_role(s.role, p.proowner, 'MEMBER'))`
 
+// ErrSchemaRefused is CheckSchema finding a store at the version this
+// package queries that migrate.Run refuses: a version table not as Setup
+// made it (pgschema.VersionTableShape), or a table or sequence of the store
+// left unlogged, which crash recovery or a failover empties.
+var ErrSchemaRefused = fmt.Errorf("%w: pgstore: the store is not as migrate.Run leaves it", limes.ErrInvalidConfig)
+
+// sqlVersionTableShape is whether the version table $1 is as Setup made it
+// and owned by its schema's owner, the role that migrates.
+const sqlVersionTableShape = `SELECT c.relowner OPERATOR(pg_catalog.=) n.nspowner AND ` + pgschema.VersionTableShape + `
+  FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+ WHERE c.oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1::pg_catalog.text)::pg_catalog.oid`
+
+// checkShape refuses (ErrSchemaRefused) a version table not as Setup made
+// it, and names each unlogged table and sequence of the store.
+func checkShape(ctx context.Context, db DB) error {
+	var shaped bool
+	if err := db.QueryRow(ctx, sqlVersionTableShape, versionTable).Scan(&shaped); err != nil {
+		return fmt.Errorf("pgstore: version table: %w", err)
+	}
+	if !shaped {
+		return fmt.Errorf("%w: %s %s; %s", ErrSchemaRefused, versionTable, pgschema.NotOwnerMessage, pgschema.NotOwnerRemedy)
+	}
+	var names *string
+	if err := db.QueryRow(ctx, pgschema.SQLUnlogged, schema, pgschema.VersionTableName).Scan(&names); err != nil {
+		return fmt.Errorf("pgstore: unlogged relations: %w", err)
+	}
+	if names != nil {
+		return fmt.Errorf("%w: unlogged %s; %s", ErrSchemaRefused, *names, pgschema.NotLoggedRemedy)
+	}
+	return nil
+}
+
 // CheckSchema is a readiness check for the stores over db. It returns
 // ErrSchemaMismatch when the schema is not at the version this package
 // queries — a store over it would fail on a table or column it expects —
+// ErrSchemaRefused when it is, but migrate.Run would refuse it,
 // and ErrRuntimeRole when db is served by a role row-level security does not
 // hold to its tenant, so a store over it would isolate no tenant. A
 // deployment with one role for migrating and serving is refused so, on
@@ -116,6 +149,9 @@ func CheckSchema(ctx context.Context, db DB) error {
 	}
 	if v.Applied != v.Expected {
 		return fmt.Errorf("%w: the database is at %d, this package needs %d", ErrSchemaMismatch, v.Applied, v.Expected)
+	}
+	if err := checkShape(ctx, db); err != nil {
+		return err
 	}
 	var super, bypass, owns bool
 	if err := db.QueryRow(ctx, sqlRuntimeRole, schema).Scan(&super, &bypass, &owns); err != nil {
