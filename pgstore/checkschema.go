@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/oleg-tkachuk/limes/pgstore/internal/pgschema"
@@ -36,23 +37,32 @@ const (
 	invalidSchemaName = "3F000"
 )
 
-// sqlSchemaVersion reads the version tern records.
-const sqlSchemaVersion = `SELECT version FROM ` + versionTable
+// sqlSchemaVersion reads the version tern records, and how many rows hold
+// one, counted without running any operator of the column's type.
+const sqlSchemaVersion = `SELECT version, pg_catalog.count(*) OVER () FROM ONLY ` + versionTable + ` LIMIT 1`
 
 // ReadSchemaVersion reads the schema's version. It needs only SELECT on the
-// version table, which pgstore/migrate grants each runtime role.
+// version table, which pgstore/migrate grants each runtime role. A version
+// table holding no version, or more than one, is ErrSchemaRefused.
 func ReadSchemaVersion(ctx context.Context, db DB) (SchemaVersion, error) {
 	v := SchemaVersion{Expected: pgschema.Version}
 	// tern keeps the version as an int4.
 	var applied int32
-	err := db.QueryRow(ctx, sqlSchemaVersion).Scan(&applied)
+	var rows int64
+	err := db.QueryRow(ctx, sqlSchemaVersion).Scan(&applied, &rows)
 	// With no version table — migrate.Run never ran here — no migration has
 	// been applied: version 0, not an outage.
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && (pgErr.Code == undefinedTable || pgErr.Code == invalidSchemaName) {
 		return v, nil
 	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SchemaVersion{}, fmt.Errorf("%w: %s %s; %s", ErrSchemaRefused, versionTable, pgschema.VersionLostMessage, pgschema.VersionLostRemedy)
+	}
 	if err != nil {
 		return SchemaVersion{}, fmt.Errorf("pgstore: schema version: %w", err)
+	}
+	if rows != 1 {
+		return SchemaVersion{}, fmt.Errorf("%w: %s %s (%d); %s", ErrSchemaRefused, versionTable, pgschema.VersionRowsMessage, rows, pgschema.VersionRowsRemedy)
 	}
 	v.Applied = int(applied)
 	return v, nil
@@ -100,9 +110,9 @@ SELECT
     OR EXISTS (SELECT 1 FROM serving s, pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) p.pronamespace
                WHERE n.nspname OPERATOR(pg_catalog.=) $1::pg_catalog.name AND pg_catalog.pg_has_role(s.role, p.proowner, 'MEMBER'))`
 
-// ErrSchemaRefused is CheckSchema finding a store at the version this
-// package queries that migrate.Run refuses: a version table not as Setup
-// made it (pgschema.VersionTableShape), or a table or sequence of the store
+// ErrSchemaRefused is CheckSchema finding a store that migrate.Run refuses:
+// a version table holding no version or more than one (ReadSchemaVersion
+// returns it too), not as Setup made it (pgschema.VersionTableShape), or a table or sequence of the store
 // left unlogged, which crash recovery or a failover empties.
 var ErrSchemaRefused = fmt.Errorf("%w: pgstore: the store is not as migrate.Run leaves it", limes.ErrInvalidConfig)
 

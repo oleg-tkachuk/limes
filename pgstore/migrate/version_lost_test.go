@@ -88,3 +88,36 @@ func TestAForeignTableIsNoLostVersion(t *testing.T) {
 		})
 	}
 }
+
+// sqlSecondVersion writes a second version row, which only the version
+// table's owner can.
+const sqlSecondVersion = "INSERT INTO " + versionTable + " SELECT max(version) + 1 FROM " + versionTable
+
+// A version table holding more than one version is refused, not read for
+// whichever row comes first, at the last version and a step behind.
+func TestRunRefusesMoreThanOneVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		behind bool
+	}{{name: "at the last version"}, {name: "a step behind", behind: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := freshConn(t)
+			ctx := t.Context()
+			if err := Run(ctx, conn, Options{}); err != nil {
+				t.Fatal(err)
+			}
+			stmts := []string{sqlSecondVersion}
+			if tc.behind {
+				stmts = append([]string{sqlStepBehind}, stmts...)
+			}
+			for _, stmt := range stmts {
+				if _, err := conn.Exec(ctx, stmt); err != nil {
+					t.Fatalf("%s: %v", stmt, err)
+				}
+			}
+			if err := Run(ctx, conn, Options{}); !errors.Is(err, errVersionRows) {
+				t.Errorf("Run = %v, want errVersionRows", err)
+			}
+		})
+	}
+}

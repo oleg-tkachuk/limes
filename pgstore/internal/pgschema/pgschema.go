@@ -15,6 +15,15 @@ const (
 	VersionTable     = Name + "." + VersionTableName
 )
 
+// VersionRowsMessage and VersionRowsRemedy are what a refusal of a version
+// table holding more than one version says: its primary key allows several
+// rows, which only its owner can write, and no reader can tell which is the
+// version.
+const (
+	VersionRowsMessage = "holds more than one version"
+	VersionRowsRemedy  = "as its owner, delete every row but the version of the last migration the store has had, then migrate again"
+)
+
 // BuiltMarkerTable is the table the first migration creates and no later
 // one drops or renames: an empty version table beside it is a lost version,
 // beside any other table of the schema, such as a migration tool's own

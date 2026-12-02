@@ -228,9 +228,11 @@ const migrationLock int64 = 9628173550095224
 
 // The lock, its release and the version, named in full.
 const (
-	sqlTryLock     = `SELECT pg_catalog.pg_try_advisory_lock($1::pg_catalog.int8)`
-	sqlUnlock      = `SELECT pg_catalog.pg_advisory_unlock($1::pg_catalog.int8)`
-	sqlReadVersion = `SELECT version::pg_catalog.int4 FROM ` + versionTable
+	sqlTryLock = `SELECT pg_catalog.pg_try_advisory_lock($1::pg_catalog.int8)`
+	sqlUnlock  = `SELECT pg_catalog.pg_advisory_unlock($1::pg_catalog.int8)`
+	// sqlReadVersion reads the version and how many rows hold one, counted
+	// without running any operator of the column's type.
+	sqlReadVersion = `SELECT version::pg_catalog.int4, pg_catalog.count(*) OVER () FROM ONLY ` + versionTable + ` LIMIT 1`
 	// sqlVersionReadable is whether the version can be read before the
 	// lock without running anything of another role's: the migrating
 	// role's own table (versionTableOwn) in its own schema, its column of
@@ -453,8 +455,8 @@ const sqlLockHolders = `SELECT pg_catalog.format('pid %s (user %L, application %
  ORDER BY l.pid LIMIT ` + lockHoldersNamed
 
 // schemaVersion is the schema's version, and whether there is one to read
-// before the lock (sqlVersionReadable). The one error it returns is
-// errVersionBusy; any other failure to read leaves the version to the run
+// before the lock (sqlVersionReadable). The errors it returns are
+// errVersionBusy and errVersionRows; any other failure to read leaves the version to the run
 // under the lock.
 func schemaVersion(ctx context.Context, conn *pgx.Conn) (int, bool, error) {
 	var readable bool
@@ -463,7 +465,7 @@ func schemaVersion(ctx context.Context, conn *pgx.Conn) (int, bool, error) {
 		return 0, false, nil
 	}
 	v, err := readVersion(ctx, conn)
-	if errors.Is(err, errVersionBusy) {
+	if errors.Is(err, errVersionBusy) || errors.Is(err, errVersionRows) {
 		return 0, false, err
 	}
 	return v, err == nil, nil
@@ -472,20 +474,30 @@ func schemaVersion(ctx context.Context, conn *pgx.Conn) (int, bool, error) {
 // readVersion reads the version waiting for the table's lock no longer
 // than pgschema.VersionLockTimeout, as the guard does, in a transaction of
 // its own that puts the session's lock_timeout back as it ends; a lock held
-// past it is errVersionBusy.
+// past it is errVersionBusy, and more than one version row errVersionRows.
 func readVersion(ctx context.Context, conn *pgx.Conn) (int, error) {
-	var v int
+	var v, rows int
 	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, sqlSetLocal, pgschema.SettingLockTimeout, pgschema.VersionLockTimeout); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, sqlReadVersion).Scan(&v)
+		return tx.QueryRow(ctx, sqlReadVersion).Scan(&v, &rows)
 	})
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == pgerrcode.LockNotAvailable {
 		return 0, errs.Errorf("%w: %s %s; %s: %w", errVersionBusy, versionTable, pgschema.VersionBusyMessage, pgschema.VersionBusyRemedy, err)
 	}
-	return v, err
+	if err != nil {
+		return 0, err
+	}
+	if rows != 1 {
+		return 0, fmt.Errorf("%w: %s %s (%d); %s", errVersionRows, versionTable, pgschema.VersionRowsMessage, rows, pgschema.VersionRowsRemedy)
+	}
+	return v, nil
 }
+
+// errVersionRows is Run finding the version table holding more than one
+// version: no row can be told for the store's.
+var errVersionRows = fmt.Errorf("%w: migrate: the version table holds more than one version", limes.ErrInvalidConfig)
 
 // applyStep runs s as a tool does: SQL in a transaction of its own, or
 // Statements one at a time outside any.

@@ -1918,7 +1918,7 @@ ErrSchemaMismatch is CheckSchema finding a schema at another version than the on
 var ErrSchemaRefused = fmt.Errorf("%w: pgstore: the store is not as migrate.Run leaves it", limes.ErrInvalidConfig)
 ```
 
-ErrSchemaRefused is CheckSchema finding a store at the version this package queries that migrate.Run refuses: a version table not as Setup made it (pgschema.VersionTableShape), or a table or sequence of the store left unlogged, which crash recovery or a failover empties.
+ErrSchemaRefused is CheckSchema finding a store that migrate.Run refuses: a version table holding no version or more than one (ReadSchemaVersion returns it too), not as Setup made it (pgschema.VersionTableShape), or a table or sequence of the store left unlogged, which crash recovery or a failover empties.
 
 <sub>[pgstore/checkschema.go](../../pgstore/checkschema.go)</sub>
 <a id="pgstore.CheckSchema"></a>
@@ -2474,7 +2474,7 @@ SchemaVersion is the schema's version as the database has it and as this version
 func ReadSchemaVersion(ctx context.Context, db DB) (SchemaVersion, error)
 ```
 
-ReadSchemaVersion reads the schema's version. It needs only SELECT on the version table, which pgstore/migrate grants each runtime role.
+ReadSchemaVersion reads the schema's version. It needs only SELECT on the version table, which pgstore/migrate grants each runtime role. A version table holding no version, or more than one, is ErrSchemaRefused.
 
 <sub>[pgstore/checkschema.go](../../pgstore/checkschema.go)</sub>
 <a id="pgstore.Store"></a>
