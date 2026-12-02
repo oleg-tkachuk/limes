@@ -65,8 +65,8 @@ func TestStepSQL(t *testing.T) {
 		prefix string
 		suffix string
 	}{
-		{in, readCommitted, "UPDATE " + versionTable + " SET version = 7;"},
-		{out, sqlVersionGuard, "UPDATE " + versionTable + " SET version = 8;"},
+		{in, readCommitted, in.record()},
+		{out, sqlVersionGuard, out.record()},
 	} {
 		sql := tc.step.SQL()
 		if !strings.HasPrefix(sql, tc.prefix) || !strings.HasSuffix(sql, tc.suffix) || !strings.Contains(sql, tc.step.Migration) {
@@ -96,6 +96,18 @@ func TestTheVersionStepIsTheGuard(t *testing.T) {
 		if s.Name == versionGuardMigration && !strings.HasSuffix(s.Migration, sqlVersionGuard) {
 			t.Errorf("%s is not the version guard: %q", s.Name, s.Migration)
 		}
+	}
+}
+
+// doBlock begins the one statement the version record is.
+const doBlock = "DO $limes_version$"
+
+// The version record writes the step's version, and nothing else, into the
+// version table alone, not a child of it.
+func TestTheRecordWritesTheVersionTableAlone(t *testing.T) {
+	want := "UPDATE ONLY " + versionTable + " SET version = 8;"
+	if got := (Step{Version: 8}).record(); !strings.Contains(got, want) || strings.Count(got, "UPDATE") != 1 {
+		t.Errorf("record() = %q, want it to hold %q alone", got, want)
 	}
 }
 
@@ -161,7 +173,7 @@ func TestStatements(t *testing.T) {
 		if first := got[0]; first != sqlVersionGuard {
 			t.Errorf("%s: the first statement is %q, want the version guard", s.Name, first)
 		}
-		if last := got[len(got)-1]; last != s.record() || strings.Count(last, statementTerminator) != 1 {
+		if last := got[len(got)-1]; last != s.record() || !strings.HasPrefix(last, doBlock) {
 			t.Errorf("%s: the last statement is %q, want the version record alone", s.Name, last)
 		}
 		var joined []string

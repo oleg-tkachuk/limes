@@ -90,23 +90,20 @@ const stepSeparator = "\n;\n"
 // any other type is refused (pgschema.SQLStateVersionType) unread, since
 // reading or converting it runs its owner's casts. Before any of that, a
 // schema or version table the role running it does not own, or a version
-// table carrying a policy, trigger or rule (pgschema.VersionTableOwn), is
+// table not as Setup made it (pgschema.VersionTableOwn), is
 // refused (pgschema.SQLStateNotOwner): its owner's code would run as that
 // role on every version read or written, as it would after a Setup that
 // found the schema made by another role, or after ALTER SCHEMA ... OWNER TO
-// left the table to the former owner. Every name is the catalog's, in
-// full: a tool runs it on its own session's path.
+// left the table to the former owner. Between the two checks it locks the
+// table against any change to it (lockVersionTable) to the end of its
+// transaction, so nothing another role holding TRIGGER on it adds after the
+// check runs at a version written in the same transaction. Every name is the
+// catalog's, in full: a tool runs it on its own session's path.
 const sqlVersionGuard = `DO $limes_version$
 BEGIN
-  IF NOT EXISTS (SELECT FROM pg_catalog.pg_class c
-    JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
-    WHERE c.oid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass
-      AND pg_catalog.pg_get_userbyid(n.nspowner) OPERATOR(pg_catalog.=) current_user
-      AND ` + pgschema.VersionTableOwn + `) THEN
-    RAISE EXCEPTION USING ERRCODE = '` + pgschema.SQLStateNotOwner + `',
-      MESSAGE = '` + schema + ` or ` + versionTable + ` is not owned by the role migrating, or the table carries a policy, trigger or rule',
-      HINT = '` + pgschema.NotOwnerRemedy + `';
-  END IF;
+` + sqlRefuseNotOwned + `
+  LOCK TABLE ONLY ` + versionTable + ` IN ` + lockVersionTable + ` MODE;
+` + sqlRefuseNotOwned + `
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
     WHERE a.attrelid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass
       AND a.attname OPERATOR(pg_catalog.=) '` + pgschema.VersionColumn + `'
@@ -125,13 +122,42 @@ BEGIN
 END
 $limes_version$;`
 
+// sqlRefuseNotOwned refuses (pgschema.SQLStateNotOwner) a version table
+// the role running it does not own, in a schema it does not own, or one that
+// is not as Setup made it (pgschema.VersionTableOwn).
+const sqlRefuseNotOwned = `  IF NOT EXISTS (SELECT FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+    WHERE c.oid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass
+      AND pg_catalog.pg_get_userbyid(n.nspowner) OPERATOR(pg_catalog.=) current_user
+      AND ` + pgschema.VersionTableOwn + `) THEN
+    RAISE EXCEPTION USING ERRCODE = '` + pgschema.SQLStateNotOwner + `',
+      MESSAGE = '` + schema + ` or ` + versionTable + ` ` + pgschema.NotOwnerMessage + `',
+      HINT = '` + pgschema.NotOwnerRemedy + `';
+  END IF;`
+
+// lockVersionTable is the lock the guard and the version record take on the
+// version table: it conflicts with every statement that changes the table,
+// CREATE TRIGGER among them, and with no read, so a runtime role reading the
+// version waits for nothing.
+const lockVersionTable = "SHARE ROW EXCLUSIVE"
+
 // typtypeDomain is pg_type.typtype of a domain.
 const typtypeDomain = "d"
 
 // record is the statement that records the step's version, so
-// pgstore.CheckSchema reads it and pgstore/migrate carries on from it.
+// pgstore.CheckSchema reads it and pgstore/migrate carries on from it. It
+// locks the version table and checks it again before it writes, in one
+// statement: a non-transactional step's guard ran in a transaction of its
+// own, so another role holding TRIGGER on the table could have hung one on
+// it since.
 func (s Step) record() string {
-	return fmt.Sprintf("UPDATE %s SET version = %d;", versionTable, s.Version)
+	return fmt.Sprintf(`DO $limes_version$
+BEGIN
+  LOCK TABLE ONLY %s IN %s MODE;
+%s
+  UPDATE ONLY %s SET version = %d;
+END
+$limes_version$;`, versionTable, lockVersionTable, sqlRefuseNotOwned, versionTable, s.Version)
 }
 
 // SQL is what a tool applies for a transactional step: the prelude, the
@@ -195,7 +221,19 @@ var migrationName = regexp.MustCompile(`^(\d+)_.+\.sql$`)
 const sqlSetupVersion = `CREATE SCHEMA IF NOT EXISTS ` + schema + `;
 CREATE TABLE IF NOT EXISTS ` + versionTable + `(version pg_catalog.int4 NOT NULL PRIMARY KEY);
 ` + sqlVersionGuard + `
-INSERT INTO ` + versionTable + `(version) SELECT 0 WHERE 0 OPERATOR(pg_catalog.=) (SELECT pg_catalog.count(*) FROM ` + versionTable + `);`
+` + sqlSetupFirstVersion
+
+// sqlSetupFirstVersion writes version 0 into an empty version table. Like a
+// step's record it locks the table and checks it again first, in one
+// statement: a tool may send Setup's statements one at a time, the guard's
+// lock ending with the guard's own statement.
+const sqlSetupFirstVersion = `DO $limes_version$
+BEGIN
+  LOCK TABLE ONLY ` + versionTable + ` IN ` + lockVersionTable + ` MODE;
+` + sqlRefuseNotOwned + `
+  INSERT INTO ` + versionTable + `(version) SELECT 0 WHERE 0 OPERATOR(pg_catalog.=) (SELECT pg_catalog.count(*) FROM ` + versionTable + `);
+END
+$limes_version$;`
 
 // Setup is the SQL a consumer's tool runs once, before the first Step: it
 // creates the schema and the version table at version 0, and refuses a

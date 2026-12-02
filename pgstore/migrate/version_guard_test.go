@@ -420,7 +420,8 @@ func handOver(t *testing.T, behind bool) *pgx.Conn {
 // A role that owns the version table inside the migrating role's schema —
 // the former migrating role, after the schema alone was handed over — runs
 // nothing as the migrating role: Run reads and writes no version table it
-// does not own, or that carries a policy or a trigger, and refuses it.
+// does not own, or that carries a policy or a trigger, and refuses it
+// (version_shape_test.go has the rest of what it may carry).
 func TestRunRunsNothingOfTheVersionTablesFormerOwner(t *testing.T) {
 	for name, behind := range map[string]bool{"at the last version": false, "a step behind": true} {
 		t.Run(name, func(t *testing.T) {
