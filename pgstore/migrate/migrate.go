@@ -81,7 +81,11 @@ type Options struct {
 // whose column is the catalog's int4, and refuses, with
 // limes.ErrInvalidConfig, a version column of any other type than that or
 // a domain over it, unread: reading or converting it would run that type's
-// own code as the role migrating.
+// own code as the role migrating. It refuses too, with
+// limes.ErrInvalidConfig and the name of each, a table or sequence of the
+// store left unlogged, on every run, a store already migrated included:
+// crash recovery and a failover empty one, and an emptied revocation table
+// verifies again what was revoked.
 //
 // Migration 014, which pgstore v0.31.0 brought, now builds its three indexes
 // CONCURRENTLY, outside a transaction, holding no writes, as every later
@@ -128,6 +132,9 @@ func runPinned(ctx context.Context, conn *pgx.Conn, opts Options) error {
 	steps, err := ddl.Steps()
 	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
+	}
+	if err := refuseUnlogged(ctx, conn); err != nil {
+		return err
 	}
 	if err := migrateAllTenants(ctx, conn, func(ctx context.Context) error { return runSteps(ctx, conn, steps) }); err != nil {
 		return err
@@ -220,6 +227,45 @@ var errVersionType = fmt.Errorf("%w: migrate: the version column is of a type ot
 // store, or emptied while a step ran: the version was lost, and recording
 // one would run the migrations already applied again.
 var errVersionLost = fmt.Errorf("%w: migrate: the version table holds no version, although the store is built", limes.ErrInvalidConfig)
+
+// errNotLogged is Run finding a table or sequence of the store unlogged:
+// crash recovery and a failover empty one, which would verify capabilities
+// revoked before it and reset what the store counts.
+var errNotLogged = fmt.Errorf("%w: migrate: a table or sequence of the store is unlogged", limes.ErrInvalidConfig)
+
+// sqlUnlogged names, comma-separated, each table and sequence of the schema
+// $1 that is not logged; NULL when there is none, or no schema yet. It reads
+// only the catalog, so it runs before the lock and on a store already at the
+// last step, which Run otherwise leaves unread. It leaves out the version
+// table $2, which the version guard refuses unlogged (versionTableOwn) with
+// the rest of what the owner must undo on it.
+const sqlUnlogged = `SELECT pg_catalog.string_agg(c.oid::pg_catalog.regclass::pg_catalog.text, ', ' ORDER BY c.relname)
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+ WHERE n.nspname OPERATOR(pg_catalog.=) $1::pg_catalog.name
+   AND c.relname OPERATOR(pg_catalog.<>) $2::pg_catalog.name
+   AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['` + pgschema.RelkindTable + `', '` + pgschema.RelkindPartitioned + `', '` + pgschema.RelkindSequence + `']::pg_catalog."char"[])
+   AND c.relpersistence OPERATOR(pg_catalog.<>) '` + pgschema.RelpersistencePermanent + `'`
+
+// notLoggedRemedy is what a refusal of unlogged relations tells the owner
+// to do. A logged table may not reference an unlogged one, so the tables
+// others reference go first.
+const notLoggedRemedy = "as their owner, ALTER TABLE ... SET LOGGED on each table, the tables others reference first, " +
+	"and ALTER SEQUENCE ... SET LOGGED on each sequence, then migrate again"
+
+// refuseUnlogged refuses a store whose schema holds an unlogged table or
+// sequence (errNotLogged), naming each: only an owner can leave one so, a
+// former one included, and the hand-over keeps it.
+func refuseUnlogged(ctx context.Context, conn *pgx.Conn) error {
+	var names *string
+	if err := conn.QueryRow(ctx, sqlUnlogged, schema, versionTableName).Scan(&names); err != nil {
+		return fmt.Errorf("migrate: unlogged relations: %w", err)
+	}
+	if names != nil {
+		return fmt.Errorf("%w: %s; %s", errNotLogged, *names, notLoggedRemedy)
+	}
+	return nil
+}
 
 // guardRefusal is err, from Setup or a step, as the error Run returns: the
 // version guard's refusals of the version column's type (errVersionType) and

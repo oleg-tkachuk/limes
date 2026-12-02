@@ -1573,7 +1573,12 @@ stands in for the catalog's in a migration.
   built store is a lost version (an unlogged table emptied at a crash, a
   deleted row): `migrate.Run`, `ddl.Setup` and each step refuse it rather
   than run every migration again, until its owner writes back the version
-  of the last migration the store has had. Ownership is the role's own, not its
+  of the last migration the store has had. Every other table and sequence
+  of the store must be logged too: crash recovery and a failover empty an
+  unlogged table, and an emptied `limes.revocations` verifies again what
+  was revoked. `migrate.Run` refuses one left unlogged on every run, naming
+  each, until its owner runs `SET LOGGED` on it, the tables others
+  reference first. Ownership is the role's own, not its
   groups': a member of the owning role migrates after `SET ROLE` to it.
 - The policies bind the owner too (`FORCE ROW LEVEL SECURITY`), and
   `migrate.Run` scopes each migration to every tenant. But the owner may
