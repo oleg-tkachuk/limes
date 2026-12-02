@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/oleg-tkachuk/limes/pgstore/internal/pgschema"
@@ -52,5 +53,38 @@ func TestALostVersionIsRefusedNotRebuilt(t *testing.T) {
 	var rows int
 	if err := conn.QueryRow(ctx, sqlVersionRows).Scan(&rows); err != nil || rows != 0 {
 		t.Errorf("version rows = %d, %v; want none written", rows, err)
+	}
+}
+
+// toolHistoryTable is a migration tool's own history table, which a
+// consumer's tool may keep in the store's schema.
+const toolHistoryTable = schema + ".flyway_schema_history"
+
+// A table in the store's schema that pgstore's own steps did not create, such
+// as a migration tool's history table, does not make a fresh install a lost
+// version: Run and a tool's Setup each build the store beside it.
+func TestAForeignTableIsNoLostVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		install func(*testing.T, *pgx.Conn) error
+	}{
+		{"Run", func(t *testing.T, conn *pgx.Conn) error { return Run(t.Context(), conn, Options{}) }},
+		{"Setup", func(t *testing.T, conn *pgx.Conn) error {
+			_, err := conn.Exec(t.Context(), ddl.Setup())
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := freshConn(t)
+			ctx := t.Context()
+			for _, stmt := range []string{"CREATE SCHEMA " + schema, "CREATE TABLE " + toolHistoryTable + " (installed_rank int PRIMARY KEY)"} {
+				if _, err := conn.Exec(ctx, stmt); err != nil {
+					t.Fatalf("%s: %v", stmt, err)
+				}
+			}
+			if err := tc.install(t, conn); err != nil {
+				t.Errorf("%s beside %s = %v", tc.name, toolHistoryTable, err)
+			}
+		})
 	}
 }

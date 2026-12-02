@@ -15,6 +15,12 @@ const (
 	VersionTable     = Name + "." + VersionTableName
 )
 
+// BuiltMarkerTable is the table the first migration creates and no later
+// one drops or renames: an empty version table beside it is a lost version,
+// beside any other table of the schema, such as a migration tool's own
+// history, a store not built yet.
+const BuiltMarkerTable = Name + ".capabilities"
+
 // VersionColumn is the version table's one column.
 const VersionColumn = "version"
 

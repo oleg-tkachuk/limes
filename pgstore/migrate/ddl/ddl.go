@@ -289,17 +289,15 @@ const aclPublicGrantee = "0"
 // step's record it locks the table and checks it again first, in one
 // statement: a tool may send Setup's statements one at a time, the guard's
 // lock ending with the guard's own statement. An empty version table beside
-// another table of the store is a lost version, not a new store, and is
-// refused (sqlRaiseVersionLost).
+// the table the first migration creates (pgschema.BuiltMarkerTable) is a
+// lost version, not a new store, and is refused (sqlRaiseVersionLost);
+// beside any other table, a tool's own history among them, it is a new store.
 const sqlSetupFirstVersion = `DO $limes_version$
 BEGIN
 ` + sqlLockVersion + `
 ` + sqlRefuseNotOwned + `
   IF NOT EXISTS (SELECT FROM ONLY ` + versionTable + `)
-    AND EXISTS (SELECT FROM pg_catalog.pg_class r
-      WHERE r.relnamespace OPERATOR(pg_catalog.=) '` + schema + `'::pg_catalog.regnamespace
-        AND r.relkind OPERATOR(pg_catalog.=) '` + pgschema.RelkindTable + `'
-        AND r.oid OPERATOR(pg_catalog.<>) '` + versionTable + `'::pg_catalog.regclass) THEN
+    AND pg_catalog.to_regclass('` + pgschema.BuiltMarkerTable + `') IS NOT NULL THEN
 ` + sqlRaiseVersionLost + `
   END IF;
   INSERT INTO ` + versionTable + `(version) SELECT 0 WHERE 0 OPERATOR(pg_catalog.=) (SELECT pg_catalog.count(*) FROM ` + versionTable + `);
