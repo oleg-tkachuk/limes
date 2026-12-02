@@ -2,6 +2,13 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.8](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.7...pgstore%2Fv0.85.8) (2026-12-02)
+
+### Bug Fixes
+
+* **pgstore:** refuse a foreign-owned version table on a tool's path too ([8addd01](https://github.com/oleg-tkachuk/limes/commit/8addd01ba5437792cc735b7bff901a2d449133bf))
+* **pgstore:** refuse a version table not as Setup made it, and lock it ([796c2b8](https://github.com/oleg-tkachuk/limes/commit/796c2b873a1dbf1736cb8e86b38240b5bbf7498b))
+
 ## [0.85.7](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.6...pgstore%2Fv0.85.7) (2026-12-01)
 
 ### Bug Fixes
