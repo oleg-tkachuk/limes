@@ -72,14 +72,17 @@ func TestAToolRunsNothingOfTheVersionTablesFormerOwner(t *testing.T) {
 }
 
 // handAfter hands the version table to formerRole, armed, right after the
-// traced connection reads the version for the nth time: the second read is
-// the one under the lock, between Run's owner check and the first step it
-// applies.
+// traced connection reads the version for the nth time, once the
+// transaction that read it has ended: the second read is the one under the
+// lock, between Run's owner check and the first step it applies.
 type handAfter struct {
-	n, reads int
-	hand     func()
-	handed   bool
+	n, reads      int
+	hand          func()
+	armed, handed bool
 }
+
+// txIdle is the transaction status of a connection in no transaction.
+const txIdle = 'I'
 
 // readUnderLock is which read of the version handAfter hands the table
 // over after: the first is the one before the lock.
@@ -90,14 +93,12 @@ func (h *handAfter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.Trac
 		return ctx
 	}
 	h.reads++
-	if h.reads == h.n {
-		return context.WithValue(ctx, h, true)
-	}
+	h.armed = h.armed || h.reads == h.n
 	return ctx
 }
 
-func (h *handAfter) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
-	if ctx.Value(h) != nil {
+func (h *handAfter) TraceQueryEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if h.armed && !h.handed && conn.PgConn().TxStatus() == txIdle {
 		h.handed = true
 		h.hand()
 	}

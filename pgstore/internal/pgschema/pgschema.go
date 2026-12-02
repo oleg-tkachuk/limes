@@ -67,13 +67,15 @@ const (
 
 // SQLStateVersionBusy is the SQLSTATE the version guard and the version
 // record raise when another session holds a lock on the version table past
-// VersionLockTimeout, with VersionBusyMessage and VersionBusyRemedy: a role
-// with writes on it could otherwise hold every migration off for as long as
-// it liked.
+// VersionLockTimeout, with VersionBusyMessage and VersionBusyRemedy: any
+// session holding it could otherwise hold every migration off for as long
+// as it lasted. A role with writes on the table can, and so can one that
+// only reads it, through a vacuum waiting on its buffer pin, the database's
+// owner, and a member of pg_maintain.
 const (
 	SQLStateVersionBusy = "LM005"
 	VersionBusyMessage  = "is locked by another session"
-	VersionBusyRemedy   = "end the session holding a lock on it (pg_locks), or revoke the writes its role holds on it, then migrate again"
+	VersionBusyRemedy   = "end the session holding a lock on it, or waiting for one (pg_locks): a vacuum waiting on wait_event BufferPin is held up by the sessions reading the table, which pg_blocking_pids does not show, and ending a session of another role takes a superuser or pg_signal_backend; then migrate again"
 )
 
 // SettingLockTimeout is the run-time parameter that bounds a wait for a

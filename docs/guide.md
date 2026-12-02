@@ -1567,8 +1567,11 @@ stands in for the catalog's in a migration.
   remove the version. On the version table it creates, `ddl.Setup` takes
   back every privilege but `SELECT` that the migrating role's default
   privileges give another role. Nor does it wait longer than five seconds for the
-  table's lock: a session holding one past that, which only a role with
-  writes on the table can, is refused rather than waited on. Neither form of hand-over changes row-level security,
+  table's lock, or to read the version: a session holding one past that is
+  refused rather than waited on. A role with writes on the table can hold
+  it, and so can the database's owner, a member of `pg_maintain`, and a
+  vacuum waiting on a reader of the table (`wait_event` `BufferPin`, which
+  `pg_blocking_pids` does not show). Neither form of hand-over changes row-level security,
   persistence or what other roles were granted: after it, disable row-level
   security on `limes.schema_version`, `SET LOGGED` and, for a typed table,
   `NOT OF`, drop what `ddl.Setup` did not make — another role's foreign key

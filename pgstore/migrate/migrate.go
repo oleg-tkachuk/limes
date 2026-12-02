@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -89,8 +90,9 @@ type Options struct {
 // store left unlogged, on every run, a store already migrated included:
 // crash recovery and a failover empty one, and an emptied revocation table
 // verifies again what was revoked. It waits for the version table's lock no
-// longer than pgschema.VersionLockTimeout, and refuses, with
-// limes.ErrInvalidConfig, a table another session holds past it.
+// longer than pgschema.VersionLockTimeout, nor reads the version waiting
+// longer, and refuses, with limes.ErrInvalidConfig, a table another session
+// holds past it.
 //
 // Migration 014, which pgstore v0.31.0 brought, now builds its three indexes
 // CONCURRENTLY, outside a transaction, holding no writes, as every later
@@ -319,9 +321,9 @@ func refuseUnlogged(ctx context.Context, conn *pgx.Conn) error {
 }
 
 // errVersionBusy is Run finding the version table locked by another
-// session past the guard's lock timeout (pgschema.SQLStateVersionBusy): a
-// role with writes on it could otherwise hold every run off until its
-// context ends.
+// session past the guard's lock timeout (pgschema.SQLStateVersionBusy), or
+// past the same timeout when Run reads the version: a session holding it
+// could otherwise hold every run off until its context ends.
 var errVersionBusy = fmt.Errorf("%w: migrate: another session holds a lock on the version table", limes.ErrInvalidConfig)
 
 // guardRefusal is err, from Setup or a step, as the error Run returns: the
@@ -364,7 +366,11 @@ var errSchemaAhead = fmt.Errorf("%w: migrate: the schema is at a later version t
 // and no table of a schema not known to be the migrating role's is read,
 // before it is held.
 func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step, roles []string) (err error) {
-	if v, ok := schemaVersion(ctx, conn); ok && v == len(steps) {
+	v, ok, err := schemaVersion(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if ok && v == len(steps) {
 		return nil
 	}
 	if err := takeLock(ctx, conn); err != nil {
@@ -384,8 +390,7 @@ func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step, roles []str
 	if _, err := conn.Exec(ctx, ddl.Setup()); err != nil {
 		return guardRefusal(fmt.Errorf("set up the version: %w", err))
 	}
-	var v int
-	if err := conn.QueryRow(ctx, sqlReadVersion).Scan(&v); err != nil {
+	if v, err = readVersion(ctx, conn); err != nil {
 		return fmt.Errorf("read the version: %w", err)
 	}
 	if v > len(steps) {
@@ -423,17 +428,38 @@ func takeLock(ctx context.Context, conn *pgx.Conn) error {
 }
 
 // schemaVersion is the schema's version, and whether there is one to read
-// before the lock (sqlVersionReadable).
-func schemaVersion(ctx context.Context, conn *pgx.Conn) (int, bool) {
+// before the lock (sqlVersionReadable). The one error it returns is
+// errVersionBusy; any other failure to read leaves the version to the run
+// under the lock.
+func schemaVersion(ctx context.Context, conn *pgx.Conn) (int, bool, error) {
 	var readable bool
-	if err := conn.QueryRow(ctx, sqlVersionReadable, schema, versionTableName, pgschema.VersionColumn).Scan(&readable); err != nil || !readable {
-		return 0, false
+	scanned := conn.QueryRow(ctx, sqlVersionReadable, schema, versionTableName, pgschema.VersionColumn).Scan(&readable) == nil
+	if !scanned || !readable {
+		return 0, false, nil
 	}
+	v, err := readVersion(ctx, conn)
+	if errors.Is(err, errVersionBusy) {
+		return 0, false, err
+	}
+	return v, err == nil, nil
+}
+
+// readVersion reads the version waiting for the table's lock no longer
+// than pgschema.VersionLockTimeout, as the guard does, in a transaction of
+// its own that puts the session's lock_timeout back as it ends; a lock held
+// past it is errVersionBusy.
+func readVersion(ctx context.Context, conn *pgx.Conn) (int, error) {
 	var v int
-	if err := conn.QueryRow(ctx, sqlReadVersion).Scan(&v); err != nil {
-		return 0, false
+	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, sqlSetLocal, pgschema.SettingLockTimeout, pgschema.VersionLockTimeout); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, sqlReadVersion).Scan(&v)
+	})
+	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == pgerrcode.LockNotAvailable {
+		return 0, errs.Errorf("%w: %s %s; %s: %w", errVersionBusy, versionTable, pgschema.VersionBusyMessage, pgschema.VersionBusyRemedy, err)
 	}
-	return v, true
+	return v, err
 }
 
 // applyStep runs s as a tool does: SQL in a transaction of its own, or
@@ -455,8 +481,10 @@ func applyStep(ctx context.Context, conn *pgx.Conn, s ddl.Step) error {
 
 // sqlSetSession sets a setting for the rest of the session, and
 // sqlSettingNow reads one, empty when unset.
+// sqlSetLocal sets one for the rest of the transaction.
 const (
 	sqlSetSession = `SELECT pg_catalog.set_config($1, $2, false)`
+	sqlSetLocal   = `SELECT pg_catalog.set_config($1, $2, true)`
 	sqlSettingNow = `SELECT coalesce(pg_catalog.current_setting($1, true), '')`
 )
 
