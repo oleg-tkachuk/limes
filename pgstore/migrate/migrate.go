@@ -49,8 +49,13 @@ type Options struct {
 // runtime roles opts names. It refuses a nil conn with limes.ErrInvalidRequest,
 // and a schema of its name owned by another role with ErrSchemaOwner, as it
 // does a version table another role owns, or one that is not as Setup made
-// it (a policy, trigger, rule, constraint, default, index or child table on
-// it): their code would run as the role migrating. Run it
+// it (a policy, trigger, rule, constraint, default, index, statistics object
+// or child table on it, another table's foreign key referencing it, a type it
+// is a typed table of, unlogged, or a privilege other than SELECT another
+// role holds on it): their code would run as the role migrating, or another
+// role could change or remove the version. An empty version table beside a
+// built store is a lost version, and Run refuses it rather than run every
+// migration again. Run it
 // before the stores serve, as the role that owns the schema and its tables,
 // and before any migration of the consumer's that refers to its tables. ALTER
 // SCHEMA ... OWNER TO leaves each table with its old owner; REASSIGN OWNED BY
@@ -211,11 +216,16 @@ const (
 // (pgschema.SQLStateVersionType).
 var errVersionType = fmt.Errorf("%w: migrate: the version column is of a type other than pg_catalog.int4", limes.ErrInvalidConfig)
 
+// errVersionLost is Run finding the version table empty beside a built
+// store, or emptied while a step ran: the version was lost, and recording
+// one would run the migrations already applied again.
+var errVersionLost = fmt.Errorf("%w: migrate: the version table holds no version, although the store is built", limes.ErrInvalidConfig)
+
 // guardRefusal is err, from Setup or a step, as the error Run returns: the
 // version guard's refusals of the version column's type (errVersionType) and
 // of a schema or version table the role does not own (ErrSchemaOwner, which
-// a step's guard finds when either changed owner after ownSchema), and err
-// itself otherwise.
+// a step's guard finds when either changed owner after ownSchema), the
+// refusal of a lost version (errVersionLost), and err itself otherwise.
 func guardRefusal(err error) error {
 	pgErr := (*pgconn.PgError)(nil)
 	if !errors.As(err, &pgErr) {
@@ -226,6 +236,8 @@ func guardRefusal(err error) error {
 		return errs.Errorf("%w: %w", errVersionType, err)
 	case pgschema.SQLStateNotOwner:
 		return errs.Errorf("%w: %w", ErrSchemaOwner, err)
+	case pgschema.SQLStateVersionLost:
+		return errs.Errorf("%w: %w", errVersionLost, err)
 	}
 	return err
 }
