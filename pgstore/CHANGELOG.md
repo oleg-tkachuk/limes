@@ -2,6 +2,15 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.11](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.10...pgstore%2Fv0.85.11) (2026-12-02)
+
+### Bug Fixes
+
+* **pgstore:** bound Run's reads of the version and name every LM005 holder ([ea3cc83](https://github.com/oleg-tkachuk/limes/commit/ea3cc832a7d1d8ffda8b266aa4b708d0f49e3ea6))
+* **pgstore:** name the sessions holding the migration lock when a run gives up ([f5d4a31](https://github.com/oleg-tkachuk/limes/commit/f5d4a31ab36ee2956dc5aacab3c274acca2a3bdb))
+* **pgstore:** take back default privileges on a new version table ([7468755](https://github.com/oleg-tkachuk/limes/commit/7468755e2c40e7de4e0d313165e5d7a70530a8e6))
+* **pgstore:** take back runtime roles' writes before checking the version table ([f4dda42](https://github.com/oleg-tkachuk/limes/commit/f4dda42bad32ee2f085d9fbf89ae3ca370e50ea1))
+
 ## [0.85.10](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.9...pgstore%2Fv0.85.10) (2026-12-02)
 
 ### Bug Fixes
