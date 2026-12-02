@@ -1573,7 +1573,9 @@ stands in for the catalog's in a migration.
   security on `limes.schema_version`, `SET LOGGED` and, for a typed table,
   `NOT OF`, drop what `ddl.Setup` did not make — another role's foreign key
   goes with the primary key, dropped `CASCADE` and added again — and revoke
-  other roles' privileges on it. An empty `limes.schema_version` beside a
+  other roles' privileges on it. `migrate.Run` takes back itself what the
+  runtime roles it grants (`Options.RuntimeRoles`) hold on it but `SELECT`,
+  before it checks the table. An empty `limes.schema_version` beside a
   built store is a lost version (an unlogged table emptied at a crash, a
   deleted row): `migrate.Run`, `ddl.Setup` and each step refuse it rather
   than run every migration again, until its owner writes back the version
@@ -1636,7 +1638,10 @@ locks the table against any change until the step commits, then checks the
 version column's type (a domain over `int4` is rebound to it, any other type
 than `pg_catalog.int4` refused unread, SQLSTATE `LM002`), and records its
 version in `limes.schema_version`, so `CheckSchema` reads it and
-`migrate.Run` can take over. `ddl.Setup` begins with the same checks. A tool
+`migrate.Run` can take over. `ddl.Setup` begins with the same checks. On an
+upgrade where a runtime role holds more than `SELECT` on the version table,
+run `ddl.VersionGrants` for those roles first, as the owner, which
+`migrate.Run` does itself; the checks refuse the table otherwise. A tool
 that applies files (Atlas, Flyway) gets them written out once per pgstore
 upgrade, and checked in:
 

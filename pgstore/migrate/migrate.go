@@ -39,6 +39,9 @@ type Options struct {
 	// which no other role has — USAGE on its sequences, and the same on
 	// every table and sequence a later migration creates (ddl.Grants). An
 	// empty name, or "public" in any case, is refused (ddl.CheckRuntimeRoles). Granting is idempotent, so each Run grants again.
+	// Under the migration lock, before it checks the version table, Run
+	// takes back what they hold on it but SELECT (ddl.VersionGrants), so a
+	// write granted to one of them before an upgrade is not refused.
 	// Empty: Run grants nothing, and the roles are the consumer's to grant
 	// (Grants).
 	RuntimeRoles []string
@@ -138,7 +141,7 @@ func runPinned(ctx context.Context, conn *pgx.Conn, opts Options) error {
 	if err := refuseUnlogged(ctx, conn); err != nil {
 		return err
 	}
-	if err := migrateAllTenants(ctx, conn, func(ctx context.Context) error { return runSteps(ctx, conn, steps) }); err != nil {
+	if err := migrateAllTenants(ctx, conn, func(ctx context.Context) error { return runSteps(ctx, conn, steps, opts.RuntimeRoles) }); err != nil {
 		return err
 	}
 	return grant(ctx, conn, opts.RuntimeRoles)
@@ -149,8 +152,11 @@ func runPinned(ctx context.Context, conn *pgx.Conn, opts Options) error {
 // earlier by another role, which is that role's to change: it could drop or
 // replace the tables and policies Run puts in it, or put a view in place of
 // the version table that Run reads. It refuses a version table that is not
-// the role's own (versionTableOwn) for the same reason.
-func ownSchema(ctx context.Context, conn *pgx.Conn) error {
+// the role's own (versionTableOwn) for the same reason, after taking back
+// from the runtime roles, on a version table the role owns, what its grants
+// at the end of the run would (ddl.VersionGrants): a write an owner gave one
+// of them before an upgrade is the run's to remove, not to refuse.
+func ownSchema(ctx context.Context, conn *pgx.Conn, roles []string) error {
 	if _, err := conn.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS "+pgx.Identifier{schema}.Sanitize()); err != nil {
 		return fmt.Errorf("create schema: %w", err)
 	}
@@ -161,6 +167,9 @@ func ownSchema(ctx context.Context, conn *pgx.Conn) error {
 	if !owned {
 		return fmt.Errorf("%w: %s is owned by another role than the one migrating; %s", ErrSchemaOwner, schema, pgschema.NotOwnerRemedy)
 	}
+	if err := releaseVersionTable(ctx, conn, roles); err != nil {
+		return err
+	}
 	err := conn.QueryRow(ctx, sqlVersionTableOwn, versionTable).Scan(&owned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -170,6 +179,40 @@ func ownSchema(ctx context.Context, conn *pgx.Conn) error {
 	}
 	if !owned {
 		return fmt.Errorf("%w: %s %s; %s", ErrSchemaOwner, versionTable, pgschema.NotOwnerMessage, pgschema.NotOwnerRemedy)
+	}
+	return nil
+}
+
+// releaseVersionTable runs ddl.VersionGrants for roles on the version
+// table, in one transaction, when the role migrating owns it; a table it
+// does not own, or none, is left to the checks after it. Neither statement
+// runs code of the table's or of another role's.
+func releaseVersionTable(ctx context.Context, conn *pgx.Conn, roles []string) error {
+	stmts, err := ddl.VersionGrants(roles)
+	if err != nil || len(stmts) == 0 {
+		return err
+	}
+	var mine bool
+	err = conn.QueryRow(ctx, sqlVersionTableMine, versionTable).Scan(&mine)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("version table owner: %w", err)
+	}
+	if !mine {
+		return nil
+	}
+	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		for _, stmt := range stmts {
+			if _, err := tx.Exec(ctx, stmt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("migrate: take back the runtime roles' writes on the version table: %w", err)
 	}
 	return nil
 }
@@ -204,6 +247,12 @@ const (
 	// is one, is the migrating role's own (versionTableOwn); no row when
 	// there is none yet.
 	sqlVersionTableOwn = `SELECT ` + versionTableOwn + ` FROM pg_catalog.pg_class c
+ WHERE c.oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1::pg_catalog.text)::pg_catalog.oid`
+	// sqlVersionTableMine is whether the version table named $1, when there
+	// is one, is a table the migrating role owns, whatever else is on it; no
+	// row when there is none yet.
+	sqlVersionTableMine = `SELECT pg_catalog.pg_get_userbyid(c.relowner) OPERATOR(pg_catalog.=) current_user
+   AND c.relkind OPERATOR(pg_catalog.=) '` + pgschema.RelkindTable + `' FROM pg_catalog.pg_class c
  WHERE c.oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1::pg_catalog.text)::pg_catalog.oid`
 )
 
@@ -314,7 +363,7 @@ var errSchemaAhead = fmt.Errorf("%w: migrate: the schema is at a later version t
 // at the last step is left without taking the lock; nothing is created,
 // and no table of a schema not known to be the migrating role's is read,
 // before it is held.
-func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step) (err error) {
+func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step, roles []string) (err error) {
 	if v, ok := schemaVersion(ctx, conn); ok && v == len(steps) {
 		return nil
 	}
@@ -329,7 +378,7 @@ func runSteps(ctx context.Context, conn *pgx.Conn, steps []ddl.Step) (err error)
 			err = errors.Join(err, fmt.Errorf("release the migration lock, connection closed: %w", uerr))
 		}
 	}()
-	if err := ownSchema(ctx, conn); err != nil {
+	if err := ownSchema(ctx, conn, roles); err != nil {
 		return err
 	}
 	if _, err := conn.Exec(ctx, ddl.Setup()); err != nil {

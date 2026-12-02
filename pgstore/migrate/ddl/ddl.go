@@ -392,6 +392,34 @@ func quoteIdentifier(parts ...string) string {
 	return strings.Join(quoted, ".")
 }
 
+// VersionGrants are the statements of Grants that leave each runtime role
+// reads alone of the version table, whatever else it was granted on it
+// before, at the table's level or its column's. Run them in one transaction,
+// as the table's owner. It refuses a name that is not one role
+// (CheckRuntimeRoles).
+func VersionGrants(roles []string) ([]string, error) {
+	if err := CheckRuntimeRoles(roles); err != nil {
+		return nil, err
+	}
+	var stmts []string
+	for _, r := range roles {
+		stmts = append(stmts, versionGrants(r)...)
+	}
+	return stmts, nil
+}
+
+// versionGrants are VersionGrants for one role: the version table is the
+// migrator's, and a runtime role only reads it. Revoking a privilege on a
+// table revokes it on each of its columns too.
+func versionGrants(r string) []string {
+	versions := quoteIdentifier(schema, versionTableName)
+	role := quoteIdentifier(r)
+	return []string{
+		"REVOKE ALL ON " + versions + " FROM " + role,
+		"GRANT SELECT ON " + versions + " TO " + role,
+	}
+}
+
 // Grants are the statements that give each runtime role what the stores
 // need of the schema: USAGE on it, SELECT, INSERT, UPDATE and DELETE on its
 // tables, SELECT alone on the version table, EXECUTE on its functions,
@@ -404,17 +432,14 @@ func Grants(roles []string) ([]string, error) {
 		return nil, err
 	}
 	schemaName := quoteIdentifier(schema)
-	versions := quoteIdentifier(schema, versionTableName)
 	var stmts []string
 	for _, r := range roles {
 		role := quoteIdentifier(r)
 		stmts = append(stmts,
 			"GRANT USAGE ON SCHEMA "+schemaName+" TO "+role,
-			"GRANT "+tablePrivileges+" ON ALL TABLES IN SCHEMA "+schemaName+" TO "+role,
-			// The version table is the migrator's; a runtime role only
-			// reads it, whatever else it was granted on it before.
-			"REVOKE ALL ON "+versions+" FROM "+role,
-			"GRANT SELECT ON "+versions+" TO "+role,
+			"GRANT "+tablePrivileges+" ON ALL TABLES IN SCHEMA "+schemaName+" TO "+role)
+		stmts = append(stmts, versionGrants(r)...)
+		stmts = append(stmts,
 			// The schema's functions: the policies' scope checks and the
 			// revocation checks, which no other role may call.
 			"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA "+schemaName+" TO "+role,

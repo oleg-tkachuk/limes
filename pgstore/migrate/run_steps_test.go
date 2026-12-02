@@ -23,7 +23,7 @@ const migrationsDir = ddl.MigrationsDir
 // path pinned and scoped to every tenant, under the migration lock.
 func runAll(ctx context.Context, conn *pgx.Conn, steps []ddl.Step) error {
 	return withSetting(ctx, conn, pgschema.SettingSearchPath, pgschema.PinnedSearchPath, "pin the search path", func() error {
-		return migrateAllTenants(ctx, conn, func(ctx context.Context) error { return runSteps(ctx, conn, steps) })
+		return migrateAllTenants(ctx, conn, func(ctx context.Context) error { return runSteps(ctx, conn, steps, nil) })
 	})
 }
 

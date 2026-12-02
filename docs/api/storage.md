@@ -10,7 +10,7 @@ The store contracts and the stores limes ships: in memory and PostgreSQL. Part o
 | [`github.com/oleg-tkachuk/limes/memstore`](#memstore) | 6 declarations |
 | [`github.com/oleg-tkachuk/limes/pgstore`](#pgstore) | 34 declarations |
 | [`github.com/oleg-tkachuk/limes/pgstore/migrate`](#migrate) | 6 declarations |
-| [`github.com/oleg-tkachuk/limes/pgstore/migrate/ddl`](#ddl) | 7 declarations |
+| [`github.com/oleg-tkachuk/limes/pgstore/migrate/ddl`](#ddl) | 8 declarations |
 
 <a id="limes"></a>
 
@@ -3101,6 +3101,9 @@ type Options struct {
 	// which no other role has — USAGE on its sequences, and the same on
 	// every table and sequence a later migration creates (ddl.Grants). An
 	// empty name, or "public" in any case, is refused (ddl.CheckRuntimeRoles). Granting is idempotent, so each Run grants again.
+	// Under the migration lock, before it checks the version table, Run
+	// takes back what they hold on it but SELECT (ddl.VersionGrants), so a
+	// write granted to one of them before an upgrade is not refused.
 	// Empty: Run grants nothing, and the roles are the consumer's to grant
 	// (Grants).
 	RuntimeRoles []string
@@ -3242,6 +3245,17 @@ func Version() int
 ```
 
 Version is the last migration's: the version a schema is at once every step has run, and the one pgstore.CheckSchema expects. A vendored copy that a newer pgstore outgrew is behind it. A function, not a constant, so that a release adding a migration changes the value, not the API.
+
+<sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>
+<a id="ddl.VersionGrants"></a>
+
+### ddl.VersionGrants
+
+```go
+func VersionGrants(roles []string) ([]string, error)
+```
+
+VersionGrants are the statements of Grants that leave each runtime role reads alone of the version table, whatever else it was granted on it before, at the table's level or its column's. Run them in one transaction, as the table's owner. It refuses a name that is not one role (CheckRuntimeRoles).
 
 <sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>
 <a id="ddl.Step"></a>
