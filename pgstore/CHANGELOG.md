@@ -2,6 +2,16 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.12](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.11...pgstore%2Fv0.85.12) (2026-12-02)
+
+### Bug Fixes
+
+* **pgstore:** count a version as lost only beside the store's own first table ([903dad8](https://github.com/oleg-tkachuk/limes/commit/903dad8025d2ac5ffbc88602700a6da5950816c7))
+* **pgstore:** name the grantees a refusal of the version table counts ([726b85f](https://github.com/oleg-tkachuk/limes/commit/726b85fa7f43566a738332cf99b2f987f5c45292))
+* **pgstore:** refuse a version table holding no version or several ([8d4fb5a](https://github.com/oleg-tkachuk/limes/commit/8d4fb5a274d8d57864c00b802176c652a8b1b7f9))
+* **pgstore:** refuse a version table without its primary key as replica identity ([e76332c](https://github.com/oleg-tkachuk/limes/commit/e76332c6cb2d2310a5e8da9e381e84f7e76aa61d))
+* **pgstore:** refuse in CheckSchema a store that Run would refuse ([c8fe96f](https://github.com/oleg-tkachuk/limes/commit/c8fe96fdeb1b670dac15a7dddc370221fb41a111))
+
 ## [0.85.11](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.10...pgstore%2Fv0.85.11) (2026-12-02)
 
 ### Bug Fixes
