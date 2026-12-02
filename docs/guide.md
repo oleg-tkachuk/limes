@@ -1560,11 +1560,20 @@ stands in for the catalog's in a migration.
   each table with its old owner, and `migrate.Run` refuses, with
   `ErrSchemaOwner`, a version table it does not own or one that is not as
   `ddl.Setup` made it (a policy, trigger, rule, constraint, default, other
-  column, index or child table on it), whose code would run as the role
-  migrating. Neither form of hand-over changes row-level security or what
-  other roles were granted: after it, disable row-level security on
-  `limes.schema_version`, drop what `ddl.Setup` did not make, and revoke
-  other roles' privileges on it. Ownership is the role's own, not its
+  column, index, statistics object or child table on it, another table's
+  foreign key referencing it, a type it is a typed table of, unlogged, or a
+  privilege other than `SELECT` another role holds on it), whose code would
+  run as the role migrating, or which would let another role change or
+  remove the version. Neither form of hand-over changes row-level security,
+  persistence or what other roles were granted: after it, disable row-level
+  security on `limes.schema_version`, `SET LOGGED` and, for a typed table,
+  `NOT OF`, drop what `ddl.Setup` did not make — another role's foreign key
+  goes with the primary key, dropped `CASCADE` and added again — and revoke
+  other roles' privileges on it. An empty `limes.schema_version` beside a
+  built store is a lost version (an unlogged table emptied at a crash, a
+  deleted row): `migrate.Run`, `ddl.Setup` and each step refuse it rather
+  than run every migration again, until its owner writes back the version
+  of the last migration the store has had. Ownership is the role's own, not its
   groups': a member of the owning role migrates after `SET ROLE` to it.
 - The policies bind the owner too (`FORCE ROW LEVEL SECURITY`), and
   `migrate.Run` scopes each migration to every tenant. But the owner may

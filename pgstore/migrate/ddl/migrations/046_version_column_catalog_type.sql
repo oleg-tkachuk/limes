@@ -37,10 +37,24 @@ BEGIN
      WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
        AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
        AND (a.attname OPERATOR(pg_catalog.<>) 'version' OR a.atthasdef
-         OR a.attgenerated OPERATOR(pg_catalog.<>) ''))) THEN
+         OR a.attgenerated OPERATOR(pg_catalog.<>) ''))
+   AND c.relpersistence OPERATOR(pg_catalog.=) 'p'
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_type ty
+     WHERE ty.oid OPERATOR(pg_catalog.=) c.reloftype)
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint f
+     WHERE f.confrelid OPERATOR(pg_catalog.=) c.oid)
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_statistic_ext s
+     WHERE s.stxrelid OPERATOR(pg_catalog.=) c.oid)
+   AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) p
+     WHERE p.grantee OPERATOR(pg_catalog.<>) c.relowner
+       AND p.privilege_type OPERATOR(pg_catalog.<>) 'SELECT')
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a, pg_catalog.aclexplode(a.attacl) p
+     WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
+       AND p.grantee OPERATOR(pg_catalog.<>) c.relowner
+       AND p.privilege_type OPERATOR(pg_catalog.<>) 'SELECT')) THEN
     RAISE EXCEPTION USING ERRCODE = 'LM003',
       MESSAGE = 'limes or limes.schema_version is not owned by the role migrating, or is not as Setup made it',
-      HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, drop every policy, trigger, rule, constraint, default, column, index and child table Setup did not make, and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named)';
+      HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, SET LOGGED, NOT OF if it is a typed table, drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named, then grant the runtime roles SELECT again)';
   END IF;
   LOCK TABLE ONLY limes.schema_version IN SHARE ROW EXCLUSIVE MODE;
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_class c
@@ -67,10 +81,24 @@ BEGIN
      WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
        AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
        AND (a.attname OPERATOR(pg_catalog.<>) 'version' OR a.atthasdef
-         OR a.attgenerated OPERATOR(pg_catalog.<>) ''))) THEN
+         OR a.attgenerated OPERATOR(pg_catalog.<>) ''))
+   AND c.relpersistence OPERATOR(pg_catalog.=) 'p'
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_type ty
+     WHERE ty.oid OPERATOR(pg_catalog.=) c.reloftype)
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint f
+     WHERE f.confrelid OPERATOR(pg_catalog.=) c.oid)
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_statistic_ext s
+     WHERE s.stxrelid OPERATOR(pg_catalog.=) c.oid)
+   AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) p
+     WHERE p.grantee OPERATOR(pg_catalog.<>) c.relowner
+       AND p.privilege_type OPERATOR(pg_catalog.<>) 'SELECT')
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a, pg_catalog.aclexplode(a.attacl) p
+     WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
+       AND p.grantee OPERATOR(pg_catalog.<>) c.relowner
+       AND p.privilege_type OPERATOR(pg_catalog.<>) 'SELECT')) THEN
     RAISE EXCEPTION USING ERRCODE = 'LM003',
       MESSAGE = 'limes or limes.schema_version is not owned by the role migrating, or is not as Setup made it',
-      HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, drop every policy, trigger, rule, constraint, default, column, index and child table Setup did not make, and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named)';
+      HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, SET LOGGED, NOT OF if it is a typed table, drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named, then grant the runtime roles SELECT again)';
   END IF;
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
     WHERE a.attrelid OPERATOR(pg_catalog.=) 'limes.schema_version'::pg_catalog.regclass

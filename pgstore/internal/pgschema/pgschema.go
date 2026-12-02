@@ -29,6 +29,20 @@ const SQLStateVersionType = "LM002"
 // its code as that role.
 const SQLStateNotOwner = "LM003"
 
+// SQLStateVersionLost is the SQLSTATE Setup and a step's version record
+// raise when the version table holds no row although the store is built,
+// or the record has none to write: the version was lost (an unlogged table
+// emptied at a crash, a row deleted), and writing 0 over a built store
+// would run every migration again.
+const SQLStateVersionLost = "LM004"
+
+// VersionLostMessage and VersionLostRemedy are what the refusal of a lost
+// version says.
+const (
+	VersionLostMessage = "holds no version, although the store is built"
+	VersionLostRemedy  = "as its owner, insert into it the version of the last migration the store has had, then migrate again"
+)
+
 // Version is the last migration pgstore/migrate carries, and so the version
 // the stores query: tern numbers the migrations from one without a gap.
 // pgstore/migrate's tests hold it to the migrations it embeds.
@@ -52,13 +66,19 @@ const (
 )
 
 // VersionTableOwn is the condition, on the version table as pg_class c,
-// that reading or writing it runs nothing of another role's: an ordinary
-// table the role running it owns, exactly as Setup made it. A row-level
-// policy, a trigger, a rule, a constraint other than its primary key, a
-// default, a generated column, another column, an index other than its
-// primary key, a parent or a child table: each runs code as
-// the role that reads or writes the table, whoever put it there, so any one
-// of them refuses the table. It is an allow-list, not a list of what is
+// that reading or writing it runs nothing of another role's and that no
+// other role can change or remove the version it holds: an ordinary,
+// logged table the role running it owns, exactly as Setup made it. A
+// row-level policy, a trigger, a rule, a constraint other than its primary
+// key, a default, a generated column, another column, an index other than
+// its primary key, an extended statistics object, a parent or a child
+// table, or another table's foreign key referencing it: each runs code as
+// the role that reads or writes the table, or as its owner, whoever put it
+// there, so any one of them refuses the table. A composite type it is a
+// typed table of lets that type's owner drop it, an unlogged table is
+// emptied at crash recovery, and a privilege other than SELECT that
+// another role holds on it, or on its column, lets that role write the
+// version or attach code to it. It is an allow-list, not a list of what is
 // known to run code. A schema given to another role with ALTER SCHEMA ...
 // OWNER TO keeps its tables' owners, and whatever they put on them. Every
 // name is the catalog's, in full.
@@ -82,7 +102,30 @@ const VersionTableOwn = `pg_catalog.pg_get_userbyid(c.relowner) OPERATOR(pg_cata
      WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
        AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
        AND (a.attname OPERATOR(pg_catalog.<>) '` + VersionColumn + `' OR a.atthasdef
-         OR a.attgenerated OPERATOR(pg_catalog.<>) ''))`
+         OR a.attgenerated OPERATOR(pg_catalog.<>) ''))
+   AND c.relpersistence OPERATOR(pg_catalog.=) '` + RelpersistencePermanent + `'
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_type ty
+     WHERE ty.oid OPERATOR(pg_catalog.=) c.reloftype)
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint f
+     WHERE f.confrelid OPERATOR(pg_catalog.=) c.oid)
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_statistic_ext s
+     WHERE s.stxrelid OPERATOR(pg_catalog.=) c.oid)
+   AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) p
+     WHERE p.grantee OPERATOR(pg_catalog.<>) c.relowner
+       AND p.privilege_type OPERATOR(pg_catalog.<>) '` + PrivilegeSelect + `')
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a, pg_catalog.aclexplode(a.attacl) p
+     WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
+       AND p.grantee OPERATOR(pg_catalog.<>) c.relowner
+       AND p.privilege_type OPERATOR(pg_catalog.<>) '` + PrivilegeSelect + `')`
+
+// RelpersistencePermanent is pg_class.relpersistence of a logged table,
+// one PostgreSQL keeps through a crash and sends to its standbys.
+const RelpersistencePermanent = "p"
+
+// PrivilegeSelect is aclexplode's privilege_type of SELECT, the one
+// privilege a role other than the version table's owner may hold on it: a
+// runtime role reads the version.
+const PrivilegeSelect = "SELECT"
 
 // ContypePrimaryKey and ContypeNotNull are pg_constraint.contype of the
 // two constraints Setup gives the version table: its primary key, and the
@@ -103,8 +146,12 @@ const NotOwnerMessage = "is not owned by the role migrating, or is not as Setup 
 // to do: a member of the owning role is refused too, since the owner check
 // is the role itself, not its groups. Dropping a table's policies leaves its
 // row-level security on, and an ownership change keeps the grants other
-// roles hold, TRIGGER among them, so the remedy names both.
+// roles hold, TRIGGER among them, the table's persistence and the type it
+// is a typed table of, so the remedy names each. Another role's foreign key
+// sits on that role's table, which the owner drops with its primary key.
 const NotOwnerRemedy = "migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating " +
 	"(REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, " +
-	"drop every policy, trigger, rule, constraint, default, column, index and child table Setup did not make, " +
-	"and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named)"
+	"SET LOGGED, NOT OF if it is a typed table, " +
+	"drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, " +
+	"drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), " +
+	"and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named, then grant the runtime roles SELECT again)"

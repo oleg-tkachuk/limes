@@ -156,9 +156,20 @@ BEGIN
   LOCK TABLE ONLY %s IN %s MODE;
 %s
   UPDATE ONLY %s SET version = %d;
+  IF NOT FOUND THEN
+%s
+  END IF;
 END
-$limes_version$;`, versionTable, lockVersionTable, sqlRefuseNotOwned, versionTable, s.Version)
+$limes_version$;`, versionTable, lockVersionTable, sqlRefuseNotOwned, versionTable, s.Version, sqlRaiseVersionLost)
 }
+
+// sqlRaiseVersionLost refuses (pgschema.SQLStateVersionLost) a version
+// table that holds no row although the store is built: the version was
+// lost, and recording one over the store, or 0 under it, would make the
+// steps already applied run again.
+const sqlRaiseVersionLost = `    RAISE EXCEPTION USING ERRCODE = '` + pgschema.SQLStateVersionLost + `',
+      MESSAGE = '` + versionTable + ` ` + pgschema.VersionLostMessage + `',
+      HINT = '` + pgschema.VersionLostRemedy + `';`
 
 // SQL is what a tool applies for a transactional step: the prelude, the
 // version guard, the migration, then the version record, ending with a
@@ -226,11 +237,20 @@ CREATE TABLE IF NOT EXISTS ` + versionTable + `(version pg_catalog.int4 NOT NULL
 // sqlSetupFirstVersion writes version 0 into an empty version table. Like a
 // step's record it locks the table and checks it again first, in one
 // statement: a tool may send Setup's statements one at a time, the guard's
-// lock ending with the guard's own statement.
+// lock ending with the guard's own statement. An empty version table beside
+// another table of the store is a lost version, not a new store, and is
+// refused (sqlRaiseVersionLost).
 const sqlSetupFirstVersion = `DO $limes_version$
 BEGIN
   LOCK TABLE ONLY ` + versionTable + ` IN ` + lockVersionTable + ` MODE;
 ` + sqlRefuseNotOwned + `
+  IF NOT EXISTS (SELECT FROM ONLY ` + versionTable + `)
+    AND EXISTS (SELECT FROM pg_catalog.pg_class r
+      WHERE r.relnamespace OPERATOR(pg_catalog.=) '` + schema + `'::pg_catalog.regnamespace
+        AND r.relkind OPERATOR(pg_catalog.=) '` + pgschema.RelkindTable + `'
+        AND r.oid OPERATOR(pg_catalog.<>) '` + versionTable + `'::pg_catalog.regclass) THEN
+` + sqlRaiseVersionLost + `
+  END IF;
   INSERT INTO ` + versionTable + `(version) SELECT 0 WHERE 0 OPERATOR(pg_catalog.=) (SELECT pg_catalog.count(*) FROM ` + versionTable + `);
 END
 $limes_version$;`
@@ -339,8 +359,8 @@ func Grants(roles []string) ([]string, error) {
 			"GRANT USAGE ON SCHEMA "+schemaName+" TO "+role,
 			"GRANT "+tablePrivileges+" ON ALL TABLES IN SCHEMA "+schemaName+" TO "+role,
 			// The version table is the migrator's; a runtime role only
-			// reads it.
-			"REVOKE "+tablePrivileges+" ON "+versions+" FROM "+role,
+			// reads it, whatever else it was granted on it before.
+			"REVOKE ALL ON "+versions+" FROM "+role,
 			"GRANT SELECT ON "+versions+" TO "+role,
 			// The schema's functions: the policies' scope checks and the
 			// revocation checks, which no other role may call.

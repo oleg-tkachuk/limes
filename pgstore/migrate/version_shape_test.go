@@ -28,12 +28,16 @@ var sqlFormerFunctions = []string{
 }
 
 // shapeArm is what a former owner leaves on the version table that is none
-// of a policy, a trigger on it, or a rule, and whether it empties the
-// table, which a DEFAULT needs to run at Setup's INSERT.
+// of a policy, a trigger on it, or a rule, whether it empties the table,
+// which a DEFAULT needs to run at Setup's INSERT, and, for the shapes that
+// run no code of their own, the remedy that clears it, from newRole's
+// session, and the words of pgschema.NotOwnerRemedy that name it.
 type shapeArm struct {
-	name  string
-	sql   []string
-	empty bool
+	name   string
+	sql    []string
+	empty  bool
+	remedy []string
+	named  string
 }
 
 // shapeArms are the hooks the version table can carry besides a policy, a
@@ -49,6 +53,51 @@ var shapeArms = []shapeArm{
 		`CREATE TRIGGER former_child_trigger BEFORE UPDATE ON public.former_child FOR EACH ROW EXECUTE FUNCTION public.former_trigger()`,
 		`GRANT SELECT, UPDATE ON public.former_child TO PUBLIC`,
 	}},
+	{name: "extended statistics", sql: []string{`CREATE STATISTICS public.former_stats ON (public.former_immutable(version)) FROM ` + versionTable},
+		remedy: []string{"RESET ROLE", "REASSIGN OWNED BY " + formerRole + " TO " + newRole, "SET ROLE " + newRole, "DROP STATISTICS public.former_stats"}, named: "statistics object"},
+	{name: "a typed table", sql: []string{`CREATE TYPE public.former_type AS (version pg_catalog.int4)`, `ALTER TABLE ` + versionTable + ` OF public.former_type`},
+		remedy: []string{"ALTER TABLE " + versionTable + " NOT OF"}, named: "NOT OF"},
+	{name: "an unlogged table", sql: []string{`ALTER TABLE ` + versionTable + ` SET UNLOGGED`},
+		remedy: []string{"ALTER TABLE " + versionTable + " SET LOGGED"}, named: "SET LOGGED"},
+	{name: "another table's foreign key", sql: []string{`CREATE TABLE public.former_ref (v pg_catalog.int4 REFERENCES ` + versionTable + ` (version))`},
+		remedy: []string{"ALTER TABLE " + versionTable + " DROP CONSTRAINT " + versionPrimaryKey + " CASCADE", "ALTER TABLE " + versionTable + " ADD PRIMARY KEY (version)"}, named: "CASCADE"},
+	{name: "a write granted on the table", sql: []string{`GRANT UPDATE, TRUNCATE, TRIGGER ON ` + versionTable + ` TO PUBLIC`},
+		remedy: []string{"REVOKE ALL ON " + versionTable + " FROM PUBLIC"}, named: "REVOKE ALL"},
+	{name: "a write granted on the column", sql: []string{`GRANT UPDATE (version), REFERENCES (version) ON ` + versionTable + ` TO PUBLIC`},
+		remedy: []string{"REVOKE ALL ON " + versionTable + " FROM PUBLIC"}, named: "REVOKE ALL"},
+}
+
+// versionPrimaryKey is the name PostgreSQL gives the version table's
+// primary key, which Setup does not name.
+const versionPrimaryKey = "schema_version_pkey"
+
+// Each shape that runs no code of its own is cleared by the step the
+// refusal's remedy names for it, from the migrating role's session, and
+// Run then migrates.
+func TestEachShapesRemedyClearsIt(t *testing.T) {
+	for _, arm := range shapeArms {
+		if arm.remedy == nil {
+			continue
+		}
+		t.Run(arm.name, func(t *testing.T) {
+			if remedy := pgschema.NotOwnerRemedy; !strings.Contains(remedy, arm.named) {
+				t.Errorf("the remedy %q does not name %s", remedy, arm.named)
+			}
+			conn := handOverShaped(t, arm)
+			ctx := t.Context()
+			if err := Run(ctx, conn, Options{}); !errors.Is(err, ErrSchemaOwner) {
+				t.Fatalf("Run = %v, want ErrSchemaOwner", err)
+			}
+			for _, stmt := range arm.remedy {
+				if _, err := conn.Exec(ctx, stmt); err != nil {
+					t.Fatalf("%s: %v", stmt, err)
+				}
+			}
+			if err := Run(ctx, conn, Options{}); err != nil {
+				t.Errorf("Run after the remedy = %v", err)
+			}
+		})
+	}
 }
 
 // handOverShaped builds the store as formerRole, has it hang arm on the
@@ -142,8 +191,8 @@ func TestRunTrustsNoVersionInAnotherRolesChildTable(t *testing.T) {
 // the version table.
 const planterSchema = "planted"
 
-// sqlLateTrigger is the trigger planterRole, holding TRIGGER on the
-// version table, hangs on it while a step runs.
+// sqlLateTrigger is the trigger planterRole, a member of the owning role
+// (joinOwner), hangs on the version table while a step runs.
 var sqlLateTrigger = []string{
 	"SET ROLE " + planterRole,
 	"CREATE SCHEMA IF NOT EXISTS " + planterSchema,
@@ -153,11 +202,14 @@ var sqlLateTrigger = []string{
 	"RESET ROLE",
 }
 
-// grantTrigger has newRole, owning the store, grant planterRole TRIGGER on
-// the version table, as a former owner's grant a hand-over keeps.
-func grantTrigger(t *testing.T, conn *pgx.Conn) {
+// joinOwner makes planterRole a member of newRole, as a deployment whose
+// roles share a group does: a member holds the owner's privileges, TRIGGER
+// among them, which the version table's ACL does not show and the guard's
+// owner check, being the role itself, does not refuse. It leaves conn set
+// to newRole.
+func joinOwner(t *testing.T, conn *pgx.Conn) {
 	t.Helper()
-	for _, stmt := range []string{"GRANT USAGE ON SCHEMA " + schema + " TO " + planterRole, "GRANT TRIGGER ON " + versionTable + " TO " + planterRole} {
+	for _, stmt := range []string{"RESET ROLE", "GRANT " + newRole + " TO " + planterRole, "SET ROLE " + newRole} {
 		if _, err := conn.Exec(t.Context(), stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}
@@ -214,7 +266,7 @@ func (h *hangAfter) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQ
 	}
 }
 
-// A trigger another role holding TRIGGER on the version table hangs on it
+// A trigger a member of the owning role hangs on the version table
 // after a step's guard passed runs nothing as the migrating role: the step
 // writes its version only after checking the table again, under a lock no
 // trigger can be made through.
@@ -231,7 +283,7 @@ func TestATriggerHungAfterTheGuardRunsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	buildTo(t, conn, steps, k)
-	grantTrigger(t, conn)
+	joinOwner(t, conn)
 	if _, err := conn.Exec(ctx, "RESET ROLE"); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +339,7 @@ func TestTheGuardHoldsTheVersionTableToTheEndOfItsTransaction(t *testing.T) {
 	if err := Run(ctx, conn, Options{}); err != nil {
 		t.Fatal(err)
 	}
-	grantTrigger(t, conn)
+	joinOwner(t, conn)
 	planter, err := pgx.ConnectConfig(ctx, conn.Config().Copy())
 	if err != nil {
 		t.Fatal(err)
@@ -338,6 +390,7 @@ func TestTheRefusalsRemedyClearsIt(t *testing.T) {
 		"DROP POLICY former_policy ON " + versionTable,
 		"DROP TRIGGER former_trigger ON " + versionTable,
 		"ALTER TABLE " + versionTable + " " + remedyDisableRLS,
+		"REVOKE ALL ON " + versionTable + " FROM PUBLIC",
 		"SET ROLE " + newRole} {
 		if _, err := conn.Exec(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -372,7 +425,7 @@ const (
 	guardClose = "$limes_version$;"
 )
 
-// A trigger hung after Setup's guard, by a role holding TRIGGER on the
+// A trigger hung after Setup's guard, by a member of the owning role, on the
 // version table, does not run when a tool sends Setup's statements one at a
 // time: Setup writes the first version only after checking the table again,
 // under the lock.
@@ -386,7 +439,7 @@ func TestATriggerHungAfterSetupsGuardRunsNothing(t *testing.T) {
 	if err := Run(ctx, conn, Options{}); err != nil {
 		t.Fatal(err)
 	}
-	grantTrigger(t, conn)
+	joinOwner(t, conn)
 	t.Cleanup(func() {
 		_, _ = conn.Exec(context.Background(), "RESET ROLE")
 		_, _ = conn.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+planterSchema+" CASCADE")
