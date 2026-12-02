@@ -1561,7 +1561,8 @@ stands in for the catalog's in a migration.
   `ErrSchemaOwner`, a version table it does not own or one that is not as
   `ddl.Setup` made it (a policy, trigger, rule, constraint, default, other
   column, an identity on its column, index, statistics object or child table on it, another table's
-  foreign key referencing it, a type it is a typed table of, unlogged, or a
+  foreign key referencing it, a type it is a typed table of, unlogged, a
+  replica identity other than its primary key, or a
   privilege other than `SELECT` another role holds on it), whose code would
   run as the role migrating, or which would let another role change or
   remove the version. On the version table it creates, `ddl.Setup` takes
@@ -1573,10 +1574,13 @@ stands in for the catalog's in a migration.
   vacuum waiting on a reader of the table (`wait_event` `BufferPin`, which
   `pg_blocking_pids` does not show). Neither form of hand-over changes row-level security,
   persistence or what other roles were granted: after it, disable row-level
-  security on `limes.schema_version`, `SET LOGGED` and, for a typed table,
+  security on `limes.schema_version`, `SET LOGGED`, `REPLICA IDENTITY
+  DEFAULT` and, for a typed table,
   `NOT OF`, drop what `ddl.Setup` did not make — another role's foreign key
   goes with the primary key, dropped `CASCADE` and added again — and revoke
-  other roles' privileges on it. `migrate.Run` takes back itself what the
+  other roles' privileges on it, `CASCADE` from a role that granted them
+  onward. The refusal names the roles holding more than `SELECT` on it.
+  `migrate.Run` takes back itself what the
   runtime roles it grants (`Options.RuntimeRoles`) hold on it but `SELECT`,
   before it checks the table. An empty `limes.schema_version` beside a
   built store is a lost version (an unlogged table emptied at a crash, a
@@ -1623,8 +1627,10 @@ stands in for the catalog's in a migration.
   startup blocks none.
 - `CheckSchema` tells a readiness check whether the schema is at the
   version the package queries: `ErrSchemaMismatch` when it is behind
-  (`migrate.Run` has not run) or ahead (a later pgstore migrated).
-  `ReadSchemaVersion` reports both numbers (`Applied`, `Expected`), with no
+  (`migrate.Run` has not run) or ahead (a later pgstore migrated), and
+  `ErrSchemaRefused` for a store at that version that `migrate.Run` would
+  refuse: a version table not as `ddl.Setup` made it, or a table or sequence
+  left unlogged. `ReadSchemaVersion` reports both numbers (`Applied`, `Expected`), with no
   more than SELECT on the version table.
 
 **Another migration tool.** Hand it the steps from `pgstore/migrate/ddl`,

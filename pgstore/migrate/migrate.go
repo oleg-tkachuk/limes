@@ -182,7 +182,11 @@ func ownSchema(ctx context.Context, conn *pgx.Conn, roles []string) error {
 		return fmt.Errorf("version table owner: %w", err)
 	}
 	if !owned {
-		return fmt.Errorf("%w: %s %s; %s", ErrSchemaOwner, versionTable, pgschema.NotOwnerMessage, pgschema.NotOwnerRemedy)
+		var names *string
+		if err := conn.QueryRow(ctx, pgschema.SQLVersionTableGrantees, versionTable).Scan(&names); err != nil {
+			return fmt.Errorf("version table grantees: %w", err)
+		}
+		return fmt.Errorf("%w: %s %s; %s%s", ErrSchemaOwner, versionTable, pgschema.NotOwnerMessage, pgschema.NotOwnerRemedy, pgschema.Grantees(names))
 	}
 	return nil
 }
@@ -228,9 +232,11 @@ const migrationLock int64 = 9628173550095224
 
 // The lock, its release and the version, named in full.
 const (
-	sqlTryLock     = `SELECT pg_catalog.pg_try_advisory_lock($1::pg_catalog.int8)`
-	sqlUnlock      = `SELECT pg_catalog.pg_advisory_unlock($1::pg_catalog.int8)`
-	sqlReadVersion = `SELECT version::pg_catalog.int4 FROM ` + versionTable
+	sqlTryLock = `SELECT pg_catalog.pg_try_advisory_lock($1::pg_catalog.int8)`
+	sqlUnlock  = `SELECT pg_catalog.pg_advisory_unlock($1::pg_catalog.int8)`
+	// sqlReadVersion reads the version and how many rows hold one, counted
+	// without running any operator of the column's type.
+	sqlReadVersion = `SELECT version::pg_catalog.int4, pg_catalog.count(*) OVER () FROM ONLY ` + versionTable + ` LIMIT 1`
 	// sqlVersionReadable is whether the version can be read before the
 	// lock without running anything of another role's: the migrating
 	// role's own table (versionTableOwn) in its own schema, its column of
@@ -288,36 +294,16 @@ var errVersionLost = fmt.Errorf("%w: migrate: the version table holds no version
 // revoked before it and reset what the store counts.
 var errNotLogged = fmt.Errorf("%w: migrate: a table or sequence of the store is unlogged", limes.ErrInvalidConfig)
 
-// sqlUnlogged names, comma-separated, each table and sequence of the schema
-// $1 that is not logged; NULL when there is none, or no schema yet. It reads
-// only the catalog, so it runs before the lock and on a store already at the
-// last step, which Run otherwise leaves unread. It leaves out the version
-// table $2, which the version guard refuses unlogged (versionTableOwn) with
-// the rest of what the owner must undo on it.
-const sqlUnlogged = `SELECT pg_catalog.string_agg(c.oid::pg_catalog.regclass::pg_catalog.text, ', ' ORDER BY c.relname)
-  FROM pg_catalog.pg_class c
-  JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
- WHERE n.nspname OPERATOR(pg_catalog.=) $1::pg_catalog.name
-   AND c.relname OPERATOR(pg_catalog.<>) $2::pg_catalog.name
-   AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['` + pgschema.RelkindTable + `', '` + pgschema.RelkindPartitioned + `', '` + pgschema.RelkindSequence + `']::pg_catalog."char"[])
-   AND c.relpersistence OPERATOR(pg_catalog.<>) '` + pgschema.RelpersistencePermanent + `'`
-
-// notLoggedRemedy is what a refusal of unlogged relations tells the owner
-// to do. A logged table may not reference an unlogged one, so the tables
-// others reference go first.
-const notLoggedRemedy = "as their owner, ALTER TABLE ... SET LOGGED on each table, the tables others reference first, " +
-	"and ALTER SEQUENCE ... SET LOGGED on each sequence, then migrate again"
-
 // refuseUnlogged refuses a store whose schema holds an unlogged table or
 // sequence (errNotLogged), naming each: only an owner can leave one so, a
 // former one included, and the hand-over keeps it.
 func refuseUnlogged(ctx context.Context, conn *pgx.Conn) error {
 	var names *string
-	if err := conn.QueryRow(ctx, sqlUnlogged, schema, versionTableName).Scan(&names); err != nil {
+	if err := conn.QueryRow(ctx, pgschema.SQLUnlogged, schema, versionTableName).Scan(&names); err != nil {
 		return fmt.Errorf("migrate: unlogged relations: %w", err)
 	}
 	if names != nil {
-		return fmt.Errorf("%w: %s; %s", errNotLogged, *names, notLoggedRemedy)
+		return fmt.Errorf("%w: %s; %s", errNotLogged, *names, pgschema.NotLoggedRemedy)
 	}
 	return nil
 }
@@ -473,8 +459,8 @@ const sqlLockHolders = `SELECT pg_catalog.format('pid %s (user %L, application %
  ORDER BY l.pid LIMIT ` + lockHoldersNamed
 
 // schemaVersion is the schema's version, and whether there is one to read
-// before the lock (sqlVersionReadable). The one error it returns is
-// errVersionBusy; any other failure to read leaves the version to the run
+// before the lock (sqlVersionReadable). The errors it returns are
+// errVersionBusy and errVersionRows; any other failure to read leaves the version to the run
 // under the lock.
 func schemaVersion(ctx context.Context, conn *pgx.Conn) (int, bool, error) {
 	var readable bool
@@ -483,7 +469,7 @@ func schemaVersion(ctx context.Context, conn *pgx.Conn) (int, bool, error) {
 		return 0, false, nil
 	}
 	v, err := readVersion(ctx, conn)
-	if errors.Is(err, errVersionBusy) {
+	if errors.Is(err, errVersionBusy) || errors.Is(err, errVersionRows) {
 		return 0, false, err
 	}
 	return v, err == nil, nil
@@ -492,20 +478,30 @@ func schemaVersion(ctx context.Context, conn *pgx.Conn) (int, bool, error) {
 // readVersion reads the version waiting for the table's lock no longer
 // than pgschema.VersionLockTimeout, as the guard does, in a transaction of
 // its own that puts the session's lock_timeout back as it ends; a lock held
-// past it is errVersionBusy.
+// past it is errVersionBusy, and more than one version row errVersionRows.
 func readVersion(ctx context.Context, conn *pgx.Conn) (int, error) {
-	var v int
+	var v, rows int
 	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, sqlSetLocal, pgschema.SettingLockTimeout, pgschema.VersionLockTimeout); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, sqlReadVersion).Scan(&v)
+		return tx.QueryRow(ctx, sqlReadVersion).Scan(&v, &rows)
 	})
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == pgerrcode.LockNotAvailable {
 		return 0, errs.Errorf("%w: %s %s; %s: %w", errVersionBusy, versionTable, pgschema.VersionBusyMessage, pgschema.VersionBusyRemedy, err)
 	}
-	return v, err
+	if err != nil {
+		return 0, err
+	}
+	if rows != 1 {
+		return 0, fmt.Errorf("%w: %s %s (%d); %s", errVersionRows, versionTable, pgschema.VersionRowsMessage, rows, pgschema.VersionRowsRemedy)
+	}
+	return v, nil
 }
+
+// errVersionRows is Run finding the version table holding more than one
+// version: no row can be told for the store's.
+var errVersionRows = fmt.Errorf("%w: migrate: the version table holds more than one version", limes.ErrInvalidConfig)
 
 // applyStep runs s as a tool does: SQL in a transaction of its own, or
 // Statements one at a time outside any.
@@ -578,9 +574,10 @@ func withSetting(ctx context.Context, conn *pgx.Conn, name, value, what string, 
 	return fn()
 }
 
-// ErrSchemaOwner is Run finding the store's schema owned by another role
-// than the one it runs as.
-var ErrSchemaOwner = fmt.Errorf("%w: migrate: the schema belongs to another role", limes.ErrInvalidConfig)
+// ErrSchemaOwner is Run finding the store's schema or its version table
+// owned by another role than the one it runs as, or the version table not
+// as Setup made it: in its shape, or in what other roles hold on it.
+var ErrSchemaOwner = fmt.Errorf("%w: migrate: the store's schema is another role's, or not as Setup made it", limes.ErrInvalidConfig)
 
 // sqlSchemaOwned is whether the role migrating owns the schema named $1.
 const sqlSchemaOwned = `SELECT pg_get_userbyid(nspowner) = current_user FROM pg_namespace WHERE nspname = $1`

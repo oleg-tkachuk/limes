@@ -2,8 +2,10 @@ package pgstore
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 
+	"github.com/oleg-tkachuk/limes/pgstore/internal/pgschema"
 	"github.com/oleg-tkachuk/limes/pgstore/migrate"
 )
 
@@ -44,5 +46,76 @@ func TestCheckSchema(t *testing.T) {
 		if err := CheckSchema(ctx, conn); !errors.Is(err, ErrSchemaMismatch) {
 			t.Errorf("CheckSchema of a schema %s: err = %v, want ErrSchemaMismatch", name, err)
 		}
+	}
+}
+
+// counterSequence is a sequence of the store, which the counters draw from.
+const counterSequence = schema + ".counter_seq"
+
+// CheckSchema refuses, with ErrSchemaRefused, a store at the right version
+// that migrate.Run refuses: a version table not as Setup made it, or a
+// table or sequence of the store left unlogged. Each refusal clears with its
+// remedy.
+func TestCheckSchemaRefusesAStoreRunRefuses(t *testing.T) {
+	ctx := t.Context()
+	conn := pg.FreshConn(t, freshDatabase)
+	if err := migrate.Run(ctx, conn, migrate.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, harm, remedy string }{
+		{"row-level security on the version table", "ALTER TABLE " + versionTable + " ENABLE ROW LEVEL SECURITY", "ALTER TABLE " + versionTable + " DISABLE ROW LEVEL SECURITY"},
+		{"a write another role holds on the version table", "GRANT INSERT ON " + versionTable + " TO PUBLIC", "REVOKE INSERT ON " + versionTable + " FROM PUBLIC"},
+		{"an unlogged version table", "ALTER TABLE " + versionTable + " SET UNLOGGED", "ALTER TABLE " + versionTable + " SET LOGGED"},
+		{"an unlogged sequence", "ALTER SEQUENCE " + counterSequence + " SET UNLOGGED", "ALTER SEQUENCE " + counterSequence + " SET LOGGED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := conn.Exec(ctx, tc.harm); err != nil {
+				t.Fatalf("%s: %v", tc.harm, err)
+			}
+			if err := CheckSchema(ctx, conn); !errors.Is(err, ErrSchemaRefused) {
+				t.Errorf("CheckSchema = %v, want ErrSchemaRefused", err)
+			}
+			if _, err := conn.Exec(ctx, tc.remedy); err != nil {
+				t.Fatalf("%s: %v", tc.remedy, err)
+			}
+			// The owner serving is refused for that alone once the store is
+			// as Run leaves it.
+			if err := CheckSchema(ctx, conn); !errors.Is(err, ErrRuntimeRole) {
+				t.Errorf("CheckSchema after %s = %v, want ErrRuntimeRole alone", tc.remedy, err)
+			}
+		})
+	}
+}
+
+// ReadSchemaVersion, and so CheckSchema, refuses with ErrSchemaRefused a
+// version table holding no version, or more than one, rather than reading
+// no row or whichever comes first.
+func TestReadSchemaVersionRefusesAnyCountButOne(t *testing.T) {
+	ctx := t.Context()
+	conn := pg.FreshConn(t, freshDatabase)
+	if err := migrate.Run(ctx, conn, migrate.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, harm, remedy string }{
+		{"no version", "DELETE FROM " + versionTable, "INSERT INTO " + versionTable + " VALUES (" + strconv.Itoa(pgschema.Version) + ")"},
+		{"two versions", "INSERT INTO " + versionTable + " VALUES (" + strconv.Itoa(pgschema.Version+1) + ")", "DELETE FROM " + versionTable + " WHERE version <> " + strconv.Itoa(pgschema.Version)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := conn.Exec(ctx, tc.harm); err != nil {
+				t.Fatalf("%s: %v", tc.harm, err)
+			}
+			if _, err := ReadSchemaVersion(ctx, conn); !errors.Is(err, ErrSchemaRefused) {
+				t.Errorf("ReadSchemaVersion = %v, want ErrSchemaRefused", err)
+			}
+			if err := CheckSchema(ctx, conn); !errors.Is(err, ErrSchemaRefused) {
+				t.Errorf("CheckSchema = %v, want ErrSchemaRefused", err)
+			}
+			if _, err := conn.Exec(ctx, tc.remedy); err != nil {
+				t.Fatalf("%s: %v", tc.remedy, err)
+			}
+			if v, err := ReadSchemaVersion(ctx, conn); err != nil || v.Applied != v.Expected {
+				t.Errorf("ReadSchemaVersion after %s = %+v, %v", tc.remedy, v, err)
+			}
+		})
 	}
 }

@@ -132,7 +132,9 @@ const sqlRefuseNotOwned = `  IF NOT EXISTS (SELECT FROM pg_catalog.pg_class c
       AND ` + pgschema.VersionTableOwn + `) THEN
     RAISE EXCEPTION USING ERRCODE = '` + pgschema.SQLStateNotOwner + `',
       MESSAGE = '` + schema + ` or ` + versionTable + ` ` + pgschema.NotOwnerMessage + `',
-      HINT = '` + pgschema.NotOwnerRemedy + `';
+      HINT = '` + pgschema.NotOwnerRemedy + `' OPERATOR(pg_catalog.||) COALESCE('; ` + pgschema.GranteesNamed + `' OPERATOR(pg_catalog.||)
+        (SELECT ` + pgschema.VersionTableGrantees + ` FROM pg_catalog.pg_class c
+          WHERE c.oid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass), '');
   END IF;`
 
 // lockVersionTable is the lock the guard and the version record take on the
@@ -274,32 +276,26 @@ BEGIN
         AND a.privilege_type OPERATOR(pg_catalog.<>) '` + pgschema.PrivilegeSelect + `'
     LOOP
       EXECUTE pg_catalog.format('REVOKE %s ON ` + versionTable + ` FROM %s CASCADE', p.privilege_type,
-        CASE WHEN p.grantee OPERATOR(pg_catalog.=) ` + aclPublicGrantee + `::pg_catalog.oid THEN 'PUBLIC'
+        CASE WHEN p.grantee OPERATOR(pg_catalog.=) ` + pgschema.ACLPublicGrantee + `::pg_catalog.oid THEN 'PUBLIC'
           ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.grantee)) END);
     END LOOP;
   END IF;
 END
 $limes_setup$;`
 
-// aclPublicGrantee is aclexplode's grantee of a privilege given to PUBLIC,
-// every role.
-const aclPublicGrantee = "0"
-
 // sqlSetupFirstVersion writes version 0 into an empty version table. Like a
 // step's record it locks the table and checks it again first, in one
 // statement: a tool may send Setup's statements one at a time, the guard's
 // lock ending with the guard's own statement. An empty version table beside
-// another table of the store is a lost version, not a new store, and is
-// refused (sqlRaiseVersionLost).
+// the table the first migration creates (pgschema.BuiltMarkerTable) is a
+// lost version, not a new store, and is refused (sqlRaiseVersionLost);
+// beside any other table, a tool's own history among them, it is a new store.
 const sqlSetupFirstVersion = `DO $limes_version$
 BEGIN
 ` + sqlLockVersion + `
 ` + sqlRefuseNotOwned + `
   IF NOT EXISTS (SELECT FROM ONLY ` + versionTable + `)
-    AND EXISTS (SELECT FROM pg_catalog.pg_class r
-      WHERE r.relnamespace OPERATOR(pg_catalog.=) '` + schema + `'::pg_catalog.regnamespace
-        AND r.relkind OPERATOR(pg_catalog.=) '` + pgschema.RelkindTable + `'
-        AND r.oid OPERATOR(pg_catalog.<>) '` + versionTable + `'::pg_catalog.regclass) THEN
+    AND pg_catalog.to_regclass('` + pgschema.BuiltMarkerTable + `') IS NOT NULL THEN
 ` + sqlRaiseVersionLost + `
   END IF;
   INSERT INTO ` + versionTable + `(version) SELECT 0 WHERE 0 OPERATOR(pg_catalog.=) (SELECT pg_catalog.count(*) FROM ` + versionTable + `);

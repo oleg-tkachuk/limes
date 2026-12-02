@@ -222,3 +222,29 @@ func TestGrantsRefusesARoleThatIsNotOne(t *testing.T) {
 		t.Errorf("Grants(nil) = %v, %v; want nothing", stmts, err)
 	}
 }
+
+// markerGone are the statements that would take the built marker table
+// away, or out of its name.
+var markerGone = []string{"DROP TABLE", "RENAME"}
+
+// The table an empty version table is told lost beside
+// (pgschema.BuiltMarkerTable) is created by the first step, and no later
+// step names it in a statement that drops or renames a table.
+func TestTheBuiltMarkerIsCreatedFirstAndKept(t *testing.T) {
+	steps, err := Steps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(steps[0].Migration, "CREATE TABLE "+pgschema.BuiltMarkerTable+" ") {
+		t.Errorf("%s does not create %s", steps[0].Name, pgschema.BuiltMarkerTable)
+	}
+	for _, s := range steps {
+		for _, stmt := range splitStatements(s.Migration) {
+			for _, gone := range markerGone {
+				if strings.Contains(stmt, gone) && strings.Contains(stmt, pgschema.BuiltMarkerTable) {
+					t.Errorf("%s drops or renames %s: %q", s.Name, pgschema.BuiltMarkerTable, stmt)
+				}
+			}
+		}
+	}
+}

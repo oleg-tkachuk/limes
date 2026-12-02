@@ -8,7 +8,7 @@ The store contracts and the stores limes ships: in memory and PostgreSQL. Part o
 |---|---|
 | [`github.com/oleg-tkachuk/limes`](#limes) | 45 declarations |
 | [`github.com/oleg-tkachuk/limes/memstore`](#memstore) | 6 declarations |
-| [`github.com/oleg-tkachuk/limes/pgstore`](#pgstore) | 34 declarations |
+| [`github.com/oleg-tkachuk/limes/pgstore`](#pgstore) | 35 declarations |
 | [`github.com/oleg-tkachuk/limes/pgstore/migrate`](#migrate) | 6 declarations |
 | [`github.com/oleg-tkachuk/limes/pgstore/migrate/ddl`](#ddl) | 8 declarations |
 
@@ -1910,6 +1910,17 @@ var ErrSchemaMismatch = fmt.Errorf("%w: pgstore: schema version mismatch", limes
 ErrSchemaMismatch is CheckSchema finding a schema at another version than the one this version of the package queries: behind it, migrate.Run has not run; ahead of it, a later version of the package migrated.
 
 <sub>[pgstore/checkschema.go](../../pgstore/checkschema.go)</sub>
+<a id="pgstore.ErrSchemaRefused"></a>
+
+### pgstore.ErrSchemaRefused
+
+```go
+var ErrSchemaRefused = fmt.Errorf("%w: pgstore: the store is not as migrate.Run leaves it", limes.ErrInvalidConfig)
+```
+
+ErrSchemaRefused is CheckSchema finding a store that migrate.Run refuses: a version table holding no version or more than one (ReadSchemaVersion returns it too), not as Setup made it (pgschema.VersionTableShape), or a table or sequence of the store left unlogged, which crash recovery or a failover empties.
+
+<sub>[pgstore/checkschema.go](../../pgstore/checkschema.go)</sub>
 <a id="pgstore.CheckSchema"></a>
 
 ### pgstore.CheckSchema
@@ -1918,7 +1929,7 @@ ErrSchemaMismatch is CheckSchema finding a schema at another version than the on
 func CheckSchema(ctx context.Context, db DB) error
 ```
 
-CheckSchema is a readiness check for the stores over db. It returns ErrSchemaMismatch when the schema is not at the version this package queries — a store over it would fail on a table or column it expects — and ErrRuntimeRole when db is served by a role row-level security does not hold to its tenant, so a store over it would isolate no tenant. A deployment with one role for migrating and serving is refused so, on purpose and with no option to pass: create a role that owns nothing, grant it with migrate.Options.RuntimeRoles and serve as it (docs/guide.md, "Migrations").
+CheckSchema is a readiness check for the stores over db. It returns ErrSchemaMismatch when the schema is not at the version this package queries — a store over it would fail on a table or column it expects — ErrSchemaRefused when it is, but migrate.Run would refuse it, and ErrRuntimeRole when db is served by a role row-level security does not hold to its tenant, so a store over it would isolate no tenant. A deployment with one role for migrating and serving is refused so, on purpose and with no option to pass: create a role that owns nothing, grant it with migrate.Options.RuntimeRoles and serve as it (docs/guide.md, "Migrations").
 
 <sub>[pgstore/checkschema.go](../../pgstore/checkschema.go)</sub>
 <a id="pgstore.CheckSchemaScope"></a>
@@ -2463,7 +2474,7 @@ SchemaVersion is the schema's version as the database has it and as this version
 func ReadSchemaVersion(ctx context.Context, db DB) (SchemaVersion, error)
 ```
 
-ReadSchemaVersion reads the schema's version. It needs only SELECT on the version table, which pgstore/migrate grants each runtime role.
+ReadSchemaVersion reads the schema's version. It needs only SELECT on the version table, which pgstore/migrate grants each runtime role. A version table holding no version, or more than one, is ErrSchemaRefused.
 
 <sub>[pgstore/checkschema.go](../../pgstore/checkschema.go)</sub>
 <a id="pgstore.Store"></a>
@@ -3033,10 +3044,10 @@ Run migrates a database itself. A consumer with a migration tool of its own appl
 ### migrate.ErrSchemaOwner
 
 ```go
-var ErrSchemaOwner = fmt.Errorf("%w: migrate: the schema belongs to another role", limes.ErrInvalidConfig)
+var ErrSchemaOwner = fmt.Errorf("%w: migrate: the store's schema is another role's, or not as Setup made it", limes.ErrInvalidConfig)
 ```
 
-ErrSchemaOwner is Run finding the store's schema owned by another role than the one it runs as.
+ErrSchemaOwner is Run finding the store's schema or its version table owned by another role than the one it runs as, or the version table not as Setup made it: in its shape, or in what other roles hold on it.
 
 <sub>[pgstore/migrate/migrate.go](../../pgstore/migrate/migrate.go)</sub>
 <a id="migrate.Grants"></a>

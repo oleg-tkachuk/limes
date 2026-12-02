@@ -15,6 +15,21 @@ const (
 	VersionTable     = Name + "." + VersionTableName
 )
 
+// VersionRowsMessage and VersionRowsRemedy are what a refusal of a version
+// table holding more than one version says: its primary key allows several
+// rows, which only its owner can write, and no reader can tell which is the
+// version.
+const (
+	VersionRowsMessage = "holds more than one version"
+	VersionRowsRemedy  = "as its owner, delete every row but the version of the last migration the store has had, then migrate again"
+)
+
+// BuiltMarkerTable is the table the first migration creates and no later
+// one drops or renames: an empty version table beside it is a lost version,
+// beside any other table of the schema, such as a migration tool's own
+// history, a store not built yet.
+const BuiltMarkerTable = Name + ".capabilities"
+
 // VersionColumn is the version table's one column.
 const VersionColumn = "version"
 
@@ -105,7 +120,13 @@ const (
 // OWNER TO keeps its tables' owners, and whatever they put on them. Every
 // name is the catalog's, in full.
 const VersionTableOwn = `pg_catalog.pg_get_userbyid(c.relowner) OPERATOR(pg_catalog.=) current_user
-   AND c.relkind OPERATOR(pg_catalog.=) '` + RelkindTable + `'
+   AND ` + VersionTableShape
+
+// VersionTableShape is VersionTableOwn without its owner: the version table
+// as pg_class c is exactly as Setup made it, whoever reads it. A runtime
+// role, which owns nothing, checks it with an owner of its own
+// (pgstore.CheckSchema).
+const VersionTableShape = `c.relkind OPERATOR(pg_catalog.=) '` + RelkindTable + `'
    AND NOT c.relrowsecurity
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits i
      WHERE i.inhrelid OPERATOR(pg_catalog.=) c.oid OR i.inhparent OPERATOR(pg_catalog.=) c.oid)
@@ -126,6 +147,7 @@ const VersionTableOwn = `pg_catalog.pg_get_userbyid(c.relowner) OPERATOR(pg_cata
        AND (a.attname OPERATOR(pg_catalog.<>) '` + VersionColumn + `' OR a.atthasdef
          OR a.attgenerated OPERATOR(pg_catalog.<>) '' OR a.attidentity OPERATOR(pg_catalog.<>) ''))
    AND c.relpersistence OPERATOR(pg_catalog.=) '` + RelpersistencePermanent + `'
+   AND c.relreplident OPERATOR(pg_catalog.=) '` + ReplidentDefault + `'
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_type ty
      WHERE ty.oid OPERATOR(pg_catalog.=) c.reloftype)
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint f
@@ -139,6 +161,68 @@ const VersionTableOwn = `pg_catalog.pg_get_userbyid(c.relowner) OPERATOR(pg_cata
      WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
        AND p.grantee OPERATOR(pg_catalog.<>) c.relowner
        AND p.privilege_type OPERATOR(pg_catalog.<>) '` + PrivilegeSelect + `')`
+
+// ACLPublicGrantee is aclexplode's grantee of a privilege given to PUBLIC,
+// every role.
+const ACLPublicGrantee = "0"
+
+// VersionTableGrantees is, for the version table as pg_class c, the roles
+// other than its owner holding a privilege on it other than SELECT, at the
+// table's level or a column's, comma-separated and quoted as REVOKE takes
+// them, PUBLIC as itself; NULL when there is none. Every name is the
+// catalog's, in full.
+const VersionTableGrantees = `(SELECT pg_catalog.string_agg(DISTINCT g.name, ', ' ORDER BY g.name) FROM (
+    SELECT CASE WHEN p.grantee OPERATOR(pg_catalog.=) ` + ACLPublicGrantee + `::pg_catalog.oid THEN 'PUBLIC'
+      ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.grantee)) END AS name
+      FROM (SELECT x.grantee, x.privilege_type FROM pg_catalog.aclexplode(c.relacl) x
+            UNION ALL
+            SELECT y.grantee, y.privilege_type FROM pg_catalog.pg_attribute a, pg_catalog.aclexplode(a.attacl) y
+             WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid) p
+     WHERE p.grantee OPERATOR(pg_catalog.<>) c.relowner
+       AND p.privilege_type OPERATOR(pg_catalog.<>) '` + PrivilegeSelect + `') g)`
+
+// SQLVersionTableGrantees is VersionTableGrantees of the table named $1,
+// in one row: NULL when there is no such table either.
+const SQLVersionTableGrantees = `SELECT (SELECT ` + VersionTableGrantees + ` FROM pg_catalog.pg_class c
+ WHERE c.oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1::pg_catalog.text)::pg_catalog.oid)`
+
+// GranteesNamed begins the list of VersionTableGrantees a refusal of the
+// version table names after NotOwnerRemedy.
+const GranteesNamed = "the roles holding more than SELECT on it: "
+
+// Grantees is what a refusal of the version table appends to
+// NotOwnerRemedy for names, VersionTableGrantees read: nothing when it is
+// nil.
+func Grantees(names *string) string {
+	if names == nil {
+		return ""
+	}
+	return "; " + GranteesNamed + *names
+}
+
+// SQLUnlogged names, comma-separated, each table and sequence of the schema
+// $1 that is not logged; NULL when there is none, or no schema yet. It
+// leaves out the table $2, the version table, which VersionTableOwn refuses
+// unlogged with the rest of what the owner must undo on it. It reads only
+// the catalog, and names every relation of it in full.
+const SQLUnlogged = `SELECT pg_catalog.string_agg(c.oid::pg_catalog.regclass::pg_catalog.text, ', ' ORDER BY c.relname)
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+ WHERE n.nspname OPERATOR(pg_catalog.=) $1::pg_catalog.name
+   AND c.relname OPERATOR(pg_catalog.<>) $2::pg_catalog.name
+   AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['` + RelkindTable + `', '` + RelkindPartitioned + `', '` + RelkindSequence + `']::pg_catalog."char"[])
+   AND c.relpersistence OPERATOR(pg_catalog.<>) '` + RelpersistencePermanent + `'`
+
+// NotLoggedRemedy is what a refusal of unlogged relations tells the owner
+// to do. A logged table may not reference an unlogged one, so the tables
+// others reference go first.
+const NotLoggedRemedy = "as their owner, ALTER TABLE ... SET LOGGED on each table, the tables others reference first, " +
+	"and ALTER SEQUENCE ... SET LOGGED on each sequence, then migrate again"
+
+// ReplidentDefault is pg_class.relreplident of a table whose primary key
+// identifies its rows to a publication, as Setup makes the version table:
+// with none, a publication holding it refuses every version written.
+const ReplidentDefault = "d"
 
 // RelpersistencePermanent is pg_class.relpersistence of a logged table,
 // one PostgreSQL keeps through a crash and sends to its standbys.
@@ -179,7 +263,8 @@ const NotOwnerMessage = "is not owned by the role migrating, or is not as Setup 
 // sits on that role's table, which the owner drops with its primary key.
 const NotOwnerRemedy = "migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating " +
 	"(REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, " +
-	"SET LOGGED, NOT OF if it is a typed table, ALTER COLUMN version DROP IDENTITY if it is an identity column, " +
+	"SET LOGGED, REPLICA IDENTITY DEFAULT, NOT OF if it is a typed table, ALTER COLUMN version DROP IDENTITY if it is an identity column, " +
 	"drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, " +
 	"drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), " +
-	"and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named, then grant the runtime roles SELECT again)"
+	"and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and each role named, CASCADE for one that granted it onward, " +
+	"then grant the runtime roles SELECT again)"
