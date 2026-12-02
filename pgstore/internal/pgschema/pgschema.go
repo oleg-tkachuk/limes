@@ -65,12 +65,32 @@ const (
 	PinnedSearchPath  = "pg_catalog, pg_temp"
 )
 
+// SQLStateVersionBusy is the SQLSTATE the version guard and the version
+// record raise when another session holds a lock on the version table past
+// VersionLockTimeout, with VersionBusyMessage and VersionBusyRemedy: a role
+// with writes on it could otherwise hold every migration off for as long as
+// it liked.
+const (
+	SQLStateVersionBusy = "LM005"
+	VersionBusyMessage  = "is locked by another session"
+	VersionBusyRemedy   = "end the session holding a lock on it (pg_locks), or revoke the writes its role holds on it, then migrate again"
+)
+
+// SettingLockTimeout is the run-time parameter that bounds a wait for a
+// lock, and VersionLockTimeout how long the version guard and the version
+// record wait for the version table's: no migration or tool holds it that
+// long, and nothing else should write the table.
+const (
+	SettingLockTimeout = "lock_timeout"
+	VersionLockTimeout = "5s"
+)
+
 // VersionTableOwn is the condition, on the version table as pg_class c,
 // that reading or writing it runs nothing of another role's and that no
 // other role can change or remove the version it holds: an ordinary,
 // logged table the role running it owns, exactly as Setup made it. A
 // row-level policy, a trigger, a rule, a constraint other than its primary
-// key, a default, a generated column, another column, an index other than
+// key, a default, a generated or identity column, another column, an index other than
 // its primary key, an extended statistics object, a parent or a child
 // table, or another table's foreign key referencing it: each runs code as
 // the role that reads or writes the table, or as its owner, whoever put it
@@ -102,7 +122,7 @@ const VersionTableOwn = `pg_catalog.pg_get_userbyid(c.relowner) OPERATOR(pg_cata
      WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
        AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
        AND (a.attname OPERATOR(pg_catalog.<>) '` + VersionColumn + `' OR a.atthasdef
-         OR a.attgenerated OPERATOR(pg_catalog.<>) ''))
+         OR a.attgenerated OPERATOR(pg_catalog.<>) '' OR a.attidentity OPERATOR(pg_catalog.<>) ''))
    AND c.relpersistence OPERATOR(pg_catalog.=) '` + RelpersistencePermanent + `'
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_type ty
      WHERE ty.oid OPERATOR(pg_catalog.=) c.reloftype)
@@ -157,7 +177,7 @@ const NotOwnerMessage = "is not owned by the role migrating, or is not as Setup 
 // sits on that role's table, which the owner drops with its primary key.
 const NotOwnerRemedy = "migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating " +
 	"(REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, " +
-	"SET LOGGED, NOT OF if it is a typed table, " +
+	"SET LOGGED, NOT OF if it is a typed table, ALTER COLUMN version DROP IDENTITY if it is an identity column, " +
 	"drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, " +
 	"drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), " +
 	"and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and the roles named, then grant the runtime roles SELECT again)"

@@ -255,9 +255,11 @@ func (s *Store) GetRecord(ctx context.Context, id uuid.UUID) (limes.Record, erro
 
 // sqlIsRevoked asks limes.is_revoked (migrate/ddl/migrations/004_revocation_checks.sql)
 // in one statement, outside any transaction: one round trip on the path
-// every request takes. Its parameters name their types, so the function's
-// exact signature wins over any overload in schema limes: an argument of
-// unknown type would resolve to one taking text.
+// every request takes. Its parameters name their types, so an overload in
+// schema limes taking text, which an argument of unknown type would resolve
+// to, does not answer in its place. They do not make every overload lose: one
+// taking these two and a further parameter with a default makes the call
+// ambiguous, and it fails (42725) rather than answering.
 const sqlIsRevoked = `SELECT self, deepest, in_chain FROM limes.is_revoked($1::pg_catalog.uuid, $2::pg_catalog.int4)`
 
 // sqlRevocationLineage asks limes.revocation_lineage
