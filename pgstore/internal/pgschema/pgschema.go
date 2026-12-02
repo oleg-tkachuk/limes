@@ -135,8 +135,14 @@ const (
 	ContypeNotNull    = "n"
 )
 
-// RelkindTable is pg_class.relkind of an ordinary table.
-const RelkindTable = "r"
+// RelkindTable, RelkindPartitioned and RelkindSequence are pg_class.relkind
+// of an ordinary table, a partitioned table and a sequence: the relations
+// that hold what a store keeps, and so must be logged.
+const (
+	RelkindTable       = "r"
+	RelkindPartitioned = "p"
+	RelkindSequence    = "S"
+)
 
 // NotOwnerMessage is what a refusal of the version table, or of the
 // schema it lives in, says is wrong.
