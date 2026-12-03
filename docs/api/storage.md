@@ -1896,7 +1896,7 @@ ErrChargeTransaction is a callback — onCharged, onBumped, onRefunded — commi
 var ErrRuntimeRole = fmt.Errorf("%w: pgstore: the store is served by a role row-level security does not hold", limes.ErrInvalidConfig)
 ```
 
-ErrRuntimeRole is CheckSchema finding the store served by a role row-level security does not hold to its tenant: a superuser or a role with BYPASSRLS, which it never binds, or an owner of the schema or of anything in it, which may turn it off or replace what enforces it — that role itself, or one it can act as (SET ROLE) or inherits from. The owner migrates; a role that owns nothing serves (migrate.Options.RuntimeRoles).
+ErrRuntimeRole is CheckSchema finding the store served by a role row-level security does not hold to its tenant: a superuser or a role with BYPASSRLS, which it never binds, or an owner of the schema or of anything in it, which may turn it off or replace what enforces it — that role itself, or one it can act as (SET ROLE) or inherits from. It refuses so too the database's owner and a member of pg\_maintain, which row-level security holds but which may lock any store table with no grant on it, stalling migrations and calls. The owner migrates; a role that owns nothing serves (migrate.Options.RuntimeRoles).
 
 <sub>[pgstore/checkschema.go](../../pgstore/checkschema.go)</sub>
 <a id="pgstore.ErrSchemaMismatch"></a>
@@ -1929,7 +1929,7 @@ ErrSchemaRefused is CheckSchema finding a store that migrate.Run refuses: a vers
 func CheckSchema(ctx context.Context, db DB) error
 ```
 
-CheckSchema is a readiness check for the stores over db. It returns ErrSchemaMismatch when the schema is not at the version this package queries — a store over it would fail on a table or column it expects — ErrSchemaRefused when it is, but migrate.Run would refuse it, and ErrRuntimeRole when db is served by a role row-level security does not hold to its tenant, so a store over it would isolate no tenant. A deployment with one role for migrating and serving is refused so, on purpose and with no option to pass: create a role that owns nothing, grant it with migrate.Options.RuntimeRoles and serve as it (docs/guide.md, "Migrations").
+CheckSchema is a readiness check for the stores over db. It returns ErrSchemaMismatch when the schema is not at the version this package queries — a store over it would fail on a table or column it expects — ErrSchemaRefused when it is, but migrate.Run would refuse it, and ErrRuntimeRole when db is served by a role row-level security does not hold to its tenant, so a store over it would isolate no tenant, or by one that may lock any of its tables with no grant (ErrRuntimeRole). A deployment with one role for migrating and serving is refused so, on purpose and with no option to pass: create a role that owns nothing, grant it with migrate.Options.RuntimeRoles and serve as it (docs/guide.md, "Migrations").
 
 <sub>[pgstore/checkschema.go](../../pgstore/checkschema.go)</sub>
 <a id="pgstore.CheckSchemaScope"></a>

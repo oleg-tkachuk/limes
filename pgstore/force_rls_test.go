@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/oleg-tkachuk/limes/pgstore/internal/pgschema"
 )
 
 // rlsTables are the tables row-level security guards: those that hold
@@ -148,7 +150,48 @@ const (
 	checkRolePassword = "limes-check-role-test"
 	// probeFunction is a function of the schema objectOwnerRole owns.
 	probeFunction = schema + ".check_role_probe()"
+	// databaseOwnerRole is given the test database for a while, and
+	// maintainMember membership in pgschema.MaintainRole.
+	databaseOwnerRole = "limes_database_owner"
+	maintainMember    = "limes_maintain_member"
 )
+
+// sqlDatabase is the database the test runs in, and its owner, to give it
+// back to.
+const sqlDatabase = `SELECT current_database(), pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()`
+
+// CheckSchema refuses a store served by a role that may hold any store
+// table's lock with no grant on it — the database's owner, a member of
+// pg_maintain — or one that can act as either: it holds back every
+// migration, and every store call behind it.
+func TestCheckSchemaRefusesARoleThatHoldsTheStoresLocks(t *testing.T) {
+	ctx := t.Context()
+	var database, was string
+	if err := owner.QueryRow(ctx, sqlDatabase).Scan(&database, &was); err != nil {
+		t.Fatal(err)
+	}
+	give := func(role string) error {
+		_, err := owner.Exec(context.Background(), "ALTER DATABASE "+pgx.Identifier{database}.Sanitize()+" OWNER TO "+pgx.Identifier{role}.Sanitize())
+		return err
+	}
+	dbOwner := loginRole(t, databaseOwnerRole, "")
+	t.Cleanup(func() { _ = give(was) })
+	if err := give(databaseOwnerRole); err != nil {
+		t.Fatal(err)
+	}
+	for name, db := range map[string]DB{
+		"the database's owner": dbOwner,
+		"a member of " + pgschema.MaintainRole: loginRole(t, maintainMember, "",
+			"GRANT "+pgschema.MaintainRole+" TO "+pgx.Identifier{maintainMember}.Sanitize()),
+	} {
+		if err := CheckSchema(ctx, db); !errors.Is(err, ErrRuntimeRole) {
+			t.Errorf("CheckSchema as %s: err = %v, want ErrRuntimeRole", name, err)
+		}
+	}
+	if err := CheckSchema(ctx, app); err != nil {
+		t.Errorf("CheckSchema as the runtime role = %v, want nil", err)
+	}
+}
 
 // loginRole creates a role that logs in and can read the schema version,
 // runs setup as the superuser, and returns a pool as the role; all of it goes

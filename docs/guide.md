@@ -1598,9 +1598,11 @@ stands in for the catalog's in a migration.
   turn them off, and a superuser or a `BYPASSRLS` role is never bound, so
   `CheckSchema` refuses with `ErrRuntimeRole` a pool of any of the three,
   of a role owning anything in the schema, or of one able to act as one of
-  these. It checks the session's role and the login role as well as the
-  current one, since a session that switched with `SET ROLE` can switch
-  back.
+  these. It refuses so too the database's owner and a member of
+  `pg_maintain`: row-level security holds them, but either may lock any
+  store table with no grant on it and hold back every migration. It checks
+  the session's role and the login role as well as the current one, since
+  a session that switched with `SET ROLE` can switch back.
 - One role for both is refused on purpose, and no option lets it pass:
   the policies bind the owner only until it turns them off, which it
   may, so a store served as the owner keeps tenants apart only as long as
