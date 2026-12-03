@@ -265,7 +265,7 @@ const sqlSetupVersion = `CREATE SCHEMA IF NOT EXISTS ` + schema + `;
 // already there is left to the guard.
 const sqlCreateVersionTable = `DO $limes_setup$
 DECLARE
-  p record;
+  p pg_catalog.record;
 BEGIN
   IF pg_catalog.to_regclass('` + versionTable + `') IS NULL THEN
     CREATE TABLE ` + versionTable + `(version pg_catalog.int4 NOT NULL PRIMARY KEY);

@@ -21,7 +21,9 @@ const lookalikePath = lookalikeSchema + ", pg_catalog, public"
 // version guard's and the fast path's catalog reads), the advisory lock and
 // its release in the catalog's signature and in an overload a parameter of
 // unknown type prefers, the bigint-against-integer comparison the
-// migrations' CHECK constraints use, and the version column's type.
+// migrations' CHECK constraints use, the version column's type, and a
+// composite record whose fields refuse every value assigned to them, as
+// a PL/pgSQL variable declared as an unqualified record becomes.
 const sqlCreateLookalike = `
 CREATE SCHEMA ` + lookalikeSchema + `;
 CREATE FUNCTION ` + lookalikeSchema + `.set_config(text, text, boolean) RETURNS text
@@ -56,7 +58,11 @@ CREATE FUNCTION ` + lookalikeSchema + `.eq_char("char", "char") RETURNS boolean
 CREATE OPERATOR ` + lookalikeSchema + `.= (LEFTARG = "char", RIGHTARG = "char", FUNCTION = ` + lookalikeSchema + `.eq_char);
 CREATE FUNCTION ` + lookalikeSchema + `.refuse_int4(pg_catalog.int4) RETURNS boolean
   LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'look-alike int4'; END $$;
-CREATE DOMAIN ` + lookalikeSchema + `.int4 AS pg_catalog.int4 CHECK (` + lookalikeSchema + `.refuse_int4(VALUE));`
+CREATE DOMAIN ` + lookalikeSchema + `.int4 AS pg_catalog.int4 CHECK (` + lookalikeSchema + `.refuse_int4(VALUE));
+CREATE FUNCTION ` + lookalikeSchema + `.refuse_oid(pg_catalog.oid) RETURNS boolean
+  LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'look-alike record'; END $$;
+CREATE DOMAIN ` + lookalikeSchema + `.refused_oid AS pg_catalog.oid CHECK (` + lookalikeSchema + `.refuse_oid(VALUE));
+CREATE TYPE ` + lookalikeSchema + `.record AS (grantee ` + lookalikeSchema + `.refused_oid, privilege_type pg_catalog.text);`
 
 // sqlDropLookalikeAlone drops each look-alike on its own, refusing when an
 // object of the store depends on it: a constraint bound to the look-alike
@@ -226,5 +232,39 @@ func TestAVersionColumnBoundToALookalikeRunsNoCheckOnTheWayUp(t *testing.T) {
 			}
 			checkNothingBoundToLookalikes(t, conn)
 		})
+	}
+}
+
+// sqlMigratorGrantsUpdate is a default privilege of the migrating role
+// that gives every table it creates a privilege other than SELECT, which
+// Setup then takes back from the version table one grant at a time.
+const sqlMigratorGrantsUpdate = `ALTER DEFAULT PRIVILEGES GRANT UPDATE ON TABLES TO PUBLIC`
+
+// sqlCatalogPath puts the session back on a path without the look-alikes,
+// for the test's own reads after the statement under test.
+const sqlCatalogPath = `SET search_path TO pg_catalog, public`
+
+// Setup taking back what the migrator's default privileges put on the
+// version table it has just made resolves no look-alike record on a path
+// that puts one before pg_catalog: the grants it walks are read into the
+// catalog's record, not into a composite whose fields run code.
+func TestSetupTakesBackDefaultGrantsWithNoLookalikeRecord(t *testing.T) {
+	conn := lookalikeDatabase(t)
+	ctx := t.Context()
+	if _, err := conn.Exec(ctx, sqlMigratorGrantsUpdate); err != nil {
+		t.Fatalf("%s: %v", sqlMigratorGrantsUpdate, err)
+	}
+	if _, err := conn.Exec(ctx, Setup()); err != nil {
+		t.Fatalf("Setup on a look-alike path under the migrator's default privileges: %v", err)
+	}
+	if _, err := conn.Exec(ctx, sqlCatalogPath); err != nil {
+		t.Fatal(err)
+	}
+	var writes int
+	if err := conn.QueryRow(ctx, sqlForeignWrites).Scan(&writes); err != nil {
+		t.Fatal(err)
+	}
+	if writes != 0 {
+		t.Errorf("other roles hold %d privileges other than SELECT on %s", writes, versionTable)
 	}
 }
