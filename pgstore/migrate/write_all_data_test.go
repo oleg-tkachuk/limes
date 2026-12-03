@@ -108,3 +108,59 @@ func TestAMemberOfWriteAllDataWithNoGrantIsLeftAlone(t *testing.T) {
 		t.Errorf("Setup beside a member of %s granted nothing = %v", pgschema.WriteAllDataRole, err)
 	}
 }
+
+// controlGrantees are roles whose names a refusal must not carry as they
+// are, each with the name as the refusal writes it, inside the quotes
+// REVOKE takes it in: a line feed and a terminal escape, a backslash that
+// would otherwise make that rendering ambiguous, which a role named so has
+// the same rendering as the line feed's but must stay a name of its own,
+// and a right-to-left override that would reorder the text around it.
+var controlGrantees = []struct{ name, escaped string }{
+	{"limes\ngrantee\x1b[31m", `"limes\x0agrantee\x1b[31m"`},
+	{"limes\\x0agrantee\x1b[31m", `"limes\x5cx0agrantee\x1b[31m"`},
+	{"limes\u202egrantee", `"limes\u202egrantee"`},
+}
+
+// A refusal of the version table names a grantee whose name carries a
+// control, format or separator character, or a backslash, with each one
+// escaped, through Run and the guard's hint alike, so the error is one line
+// that reads in order, moves no terminal's cursor, and names each role
+// apart.
+func TestARefusalEscapesAGranteesControlCharacters(t *testing.T) {
+	conn := freshConn(t)
+	ctx := t.Context()
+	if err := Run(ctx, conn, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range controlGrantees {
+		role := pgx.Identifier{g.name}.Sanitize()
+		t.Cleanup(func() {
+			_, _ = conn.Exec(context.Background(), "DROP OWNED BY "+role)
+			_, _ = owner.Exec(context.Background(), "DROP ROLE IF EXISTS "+role)
+		})
+		for _, stmt := range []string{"CREATE ROLE " + role, "GRANT UPDATE ON " + versionTable + " TO " + role} {
+			if _, err := conn.Exec(ctx, stmt); err != nil {
+				t.Fatalf("%s: %v", stmt, err)
+			}
+		}
+	}
+	err := Run(ctx, conn, Options{})
+	if !errors.Is(err, ErrSchemaOwner) {
+		t.Fatalf("Run beside writes granted to the roles = %v, want ErrSchemaOwner", err)
+	}
+	_, setupErr := conn.Exec(ctx, ddl.Setup())
+	var pgErr *pgconn.PgError
+	if !errors.As(setupErr, &pgErr) {
+		t.Fatalf("Setup beside writes granted to the roles = %v, want a refusal", setupErr)
+	}
+	for name, msg := range map[string]string{"Run": err.Error(), "Setup's hint": pgErr.Hint} {
+		if strings.ContainsAny(msg, "\n\x1b\u202e") {
+			t.Errorf("%s = %q, carries a control character as it is", name, msg)
+		}
+		for _, g := range controlGrantees {
+			if !strings.Contains(msg, g.escaped) {
+				t.Errorf("%s = %q, want %q named as %s", name, msg, g.name, g.escaped)
+			}
+		}
+	}
+}

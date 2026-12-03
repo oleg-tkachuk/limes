@@ -203,9 +203,13 @@ const ACLPublicGrantee = "0"
 // VersionTableGrantees is, for the version table as pg_class c, the roles
 // other than its owner holding a privilege on it other than SELECT, at the
 // table's level or a column's, or, granted one, through a membership of
-// WriteAllDataRole, comma-separated and quoted as REVOKE takes them, PUBLIC as itself; NULL
-// when there is none. Every name is the catalog's, in full.
-const VersionTableGrantees = `(SELECT pg_catalog.string_agg(DISTINCT g.name, ', ' ORDER BY g.name) FROM (
+// WriteAllDataRole, comma-separated and quoted as REVOKE takes them, PUBLIC
+// as itself, each told apart by its name in the catalog and written with
+// the characters that could disguise it escaped (escapedName); NULL when
+// there is none. Every name is the catalog's, in
+// full.
+const VersionTableGrantees = `(SELECT pg_catalog.string_agg(e.name, ', ' ORDER BY e.name) FROM (
+  SELECT ` + escapedName + ` AS name FROM (SELECT DISTINCT d.name FROM (
     SELECT CASE WHEN p.grantee OPERATOR(pg_catalog.=) ` + ACLPublicGrantee + `::pg_catalog.oid THEN 'PUBLIC'
       ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.grantee)) END AS name
       FROM (SELECT x.grantee, x.privilege_type FROM pg_catalog.aclexplode(c.relacl) x
@@ -215,7 +219,59 @@ const VersionTableGrantees = `(SELECT pg_catalog.string_agg(DISTINCT g.name, ', 
      WHERE p.grantee OPERATOR(pg_catalog.<>) c.relowner
        AND p.privilege_type OPERATOR(pg_catalog.<>) '` + PrivilegeSelect + `'
     UNION ALL
-    SELECT pg_catalog.quote_ident(w.rolname::pg_catalog.text) FROM ` + writeAllDataMembers + `) g)`
+    SELECT pg_catalog.quote_ident(w.rolname::pg_catalog.text) FROM ` + writeAllDataMembers + `) d) g) e)`
+
+// The code points escapedName writes as escapes: the control characters
+// C0 up to controlC0Last, DEL from controlDelete and C1 up to
+// controlC1Last; the backslash, backslashCode, which begins an escape, so
+// that no name renders as another's; and the format and separator
+// characters that reorder or break the text around them — the left-to-right
+// and right-to-left marks (formatMarksFirst to formatMarksLast), the line
+// and paragraph separators and the bidirectional embeddings and overrides
+// (separatorsFirst to separatorsLast), the bidirectional isolates
+// (isolatesFirst to isolatesLast), and the byte order mark (byteOrderMark).
+// A code point up to latin1Last is written \x and two hexadecimal digits
+// (byteHexWidth), any other \u and four (wideHexWidth). The backslash is
+// chr(backslashCode), so no string literal depends on
+// standard_conforming_strings.
+const (
+	controlC0Last    = "31"
+	controlDelete    = "127"
+	controlC1Last    = "159"
+	backslashCode    = "92"
+	formatMarksFirst = "8206"
+	formatMarksLast  = "8207"
+	separatorsFirst  = "8232"
+	separatorsLast   = "8238"
+	isolatesFirst    = "8294"
+	isolatesLast     = "8297"
+	byteOrderMark    = "65279"
+	latin1Last       = "255"
+	byteHexWidth     = "2"
+	wideHexWidth     = "4"
+)
+
+// escapedName is the grantee name g.name with each character escapedName's
+// code points name written as an escape of its code in hexadecimal, so a
+// name a role chose carries no line break, terminal escape or reordering
+// into a refusal, the guard's hint and Run's and CheckSchema's errors alike,
+// and no two names render alike. Every name is the catalog's, in full.
+const escapedName = `(SELECT pg_catalog.string_agg(
+      CASE WHEN s.c OPERATOR(pg_catalog.<=) ` + controlC0Last + `
+             OR (s.c OPERATOR(pg_catalog.>=) ` + controlDelete + ` AND s.c OPERATOR(pg_catalog.<=) ` + controlC1Last + `)
+             OR s.c OPERATOR(pg_catalog.=) ` + backslashCode + `
+             OR (s.c OPERATOR(pg_catalog.>=) ` + formatMarksFirst + ` AND s.c OPERATOR(pg_catalog.<=) ` + formatMarksLast + `)
+             OR (s.c OPERATOR(pg_catalog.>=) ` + separatorsFirst + ` AND s.c OPERATOR(pg_catalog.<=) ` + separatorsLast + `)
+             OR (s.c OPERATOR(pg_catalog.>=) ` + isolatesFirst + ` AND s.c OPERATOR(pg_catalog.<=) ` + isolatesLast + `)
+             OR s.c OPERATOR(pg_catalog.=) ` + byteOrderMark + `
+        THEN CASE WHEN s.c OPERATOR(pg_catalog.<=) ` + latin1Last + `
+          THEN pg_catalog.chr(` + backslashCode + `) OPERATOR(pg_catalog.||) 'x' OPERATOR(pg_catalog.||)
+            pg_catalog.lpad(pg_catalog.to_hex(s.c), ` + byteHexWidth + `, '0')
+          ELSE pg_catalog.chr(` + backslashCode + `) OPERATOR(pg_catalog.||) 'u' OPERATOR(pg_catalog.||)
+            pg_catalog.lpad(pg_catalog.to_hex(s.c), ` + wideHexWidth + `, '0') END
+        ELSE s.ch END, '' ORDER BY s.i)
+    FROM (SELECT n.i, pg_catalog.substr(g.name, n.i, 1) AS ch, pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1)) AS c
+            FROM pg_catalog.generate_series(1, pg_catalog.length(g.name)) AS n (i)) s)`
 
 // SQLVersionTableGrantees is VersionTableGrantees of the table named $1,
 // in one row: NULL when there is no such table either.
