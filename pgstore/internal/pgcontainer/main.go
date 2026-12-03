@@ -38,6 +38,10 @@ const (
 	database      = "limes"
 	// schema is the schema a dump takes in, the store's.
 	schema = "limes"
+	// settingFlag and maxPreparedTransactions let a test leave a lock held
+	// by a prepared transaction, which PostgreSQL allows none of by default.
+	settingFlag             = "-c"
+	maxPreparedTransactions = "max_prepared_transactions=4"
 )
 
 // The lines of the protocol.
@@ -65,6 +69,7 @@ func run() error {
 		postgres.WithUsername(ownerUser),
 		postgres.WithPassword(ownerPassword),
 		postgres.BasicWaitStrategies(),
+		testcontainers.WithCmdArgs(settingFlag, maxPreparedTransactions),
 	)
 	defer func() { _ = testcontainers.TerminateContainer(c) }()
 	if err != nil {

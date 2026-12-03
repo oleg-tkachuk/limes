@@ -182,3 +182,93 @@ func TestARunLeftWaitingNamesTheLocksHolder(t *testing.T) {
 
 // pidOf is conn's backend process ID as the error names it.
 func pidOf(conn *pgx.Conn) string { return strconv.FormatUint(uint64(conn.PgConn().PID()), 10) }
+
+// The prepared transaction a test leaves holding the migration lock, with
+// no session: its global ID, and the statements that take the lock in it
+// and give it back.
+const (
+	preparedGID         = "limes_lock_prepared"
+	sqlHoldLockInXact   = `SELECT pg_advisory_xact_lock($1)`
+	sqlPrepareHolder    = `PREPARE TRANSACTION '` + preparedGID + `'`
+	sqlRollbackPrepared = `ROLLBACK PREPARED '` + preparedGID + `'`
+	sqlMaxPrepared      = `SELECT current_setting('max_prepared_transactions')::int`
+)
+
+// A run whose context ends while a prepared transaction holds the
+// migration lock names that transaction, which no session shows, and how
+// to end it.
+func TestARunLeftWaitingNamesAPreparedHolder(t *testing.T) {
+	conn := freshConn(t)
+	ctx := t.Context()
+	var maxPrepared int
+	if err := conn.QueryRow(ctx, sqlMaxPrepared).Scan(&maxPrepared); err != nil {
+		t.Fatal(err)
+	}
+	if maxPrepared == 0 {
+		t.Skip("the server allows no prepared transaction")
+	}
+	holder, err := pgx.ConnectConfig(ctx, conn.Config().Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	for _, stmt := range []string{"BEGIN", sqlHoldLockInXact, sqlPrepareHolder} {
+		var args []any
+		if stmt == sqlHoldLockInXact {
+			args = []any{migrationLock}
+		}
+		if _, err := holder.Exec(ctx, stmt, args...); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	t.Cleanup(func() { _, _ = conn.Exec(context.Background(), sqlRollbackPrepared) })
+	runCtx, cancel := context.WithTimeout(ctx, waitBudget)
+	defer cancel()
+	err = Run(runCtx, conn, Options{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Run = %v, want its context's end", err)
+	}
+	for _, want := range []string{strconv.Quote(preparedGID), "ROLLBACK PREPARED"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Run = %v, want it to name %s", err, want)
+		}
+	}
+}
+
+// controlRole is a role whose name carries a line feed and a terminal
+// escape, which a holder's name must not carry into the error as they are.
+const (
+	controlRole     = "limes\nholder\x1b[31m"
+	controlPassword = "limes-control-test"
+)
+
+// A run left waiting names a holder whose role carries control characters
+// quoted, so the error is one line and moves no terminal's cursor.
+func TestARunLeftWaitingQuotesTheHoldersName(t *testing.T) {
+	conn := freshConn(t)
+	ctx := t.Context()
+	role := pgx.Identifier{controlRole}.Sanitize()
+	t.Cleanup(func() { _, _ = owner.Exec(context.Background(), "DROP ROLE IF EXISTS "+role) })
+	if _, err := owner.Exec(ctx, "CREATE ROLE "+role+" LOGIN PASSWORD '"+controlPassword+"'"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := conn.Config().Copy()
+	cfg.User, cfg.Password = controlRole, controlPassword
+	holder, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, sqlHoldLock, migrationLock); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, waitBudget)
+	defer cancel()
+	err = Run(runCtx, conn, Options{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Run = %v, want its context's end", err)
+	}
+	if msg := err.Error(); strings.ContainsAny(msg, "\n\x1b") || !strings.Contains(msg, strconv.Quote(controlRole)) {
+		t.Errorf("Run = %q, want the holder's role quoted as %s", msg, strconv.Quote(controlRole))
+	}
+}

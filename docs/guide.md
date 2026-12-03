@@ -1622,7 +1622,11 @@ stands in for the catalog's in a migration.
 - `migrate.Run` holds the advisory lock every `tern` migration takes,
   which is reentrant per session: a consumer migrating with `tern` calls
   it on the connection its own run holds. It refuses a schema a later
-  pgstore migrated, with an error matching `limes.ErrInvalidConfig`.
+  pgstore migrated, with an error matching `limes.ErrInvalidConfig`. It
+  waits for that lock until its context ends, then names what holds it: a
+  session (backend, role and application), or a prepared transaction (its
+  global ID and owner), which holds the lock with no session until its
+  owner or a superuser runs `ROLLBACK PREPARED` on it.
 - Each transactional migration runs `READ COMMITTED`, whatever the
   defaults. Every migration that builds an index on an existing table
   builds it `CONCURRENTLY` and blocks no writes, so a `migrate.Run` at
