@@ -2,6 +2,12 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.15](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.14...pgstore%2Fv0.85.15) (2026-12-03)
+
+### Bug Fixes
+
+* **pgstore:** escape what could disguise a grantee name in a refusal ([9bcfe1e](https://github.com/oleg-tkachuk/limes/commit/9bcfe1ef408b3a2eb70e661a138d9c21db0ca53a))
+
 ## [0.85.14](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.13...pgstore%2Fv0.85.14) (2026-12-03)
 
 ### Bug Fixes
