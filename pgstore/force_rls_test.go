@@ -154,7 +154,33 @@ const (
 	// maintainMember membership in pgschema.MaintainRole.
 	databaseOwnerRole = "limes_database_owner"
 	maintainMember    = "limes_maintain_member"
+	// writesAllMember is a member of pgschema.WriteAllDataRole that reads
+	// the version through writesAllGroup, granted it, so the version
+	// table's own check, which looks at the roles granted it, passes it.
+	writesAllMember = "limes_writes_all_member"
+	writesAllGroup  = "limes_writes_all_group"
 )
+
+// A store served by a member of pg_write_all_data, which may write the
+// version table with no grant on it, is refused even where the role reads
+// it through a group the version table's check sees no membership of.
+func TestCheckSchemaRefusesARoleThatWritesEveryTable(t *testing.T) {
+	ctx := t.Context()
+	group, member := pgx.Identifier{writesAllGroup}.Sanitize(), pgx.Identifier{writesAllMember}.Sanitize()
+	t.Cleanup(func() { _, _ = owner.Exec(context.Background(), "DROP OWNED BY "+group+"; DROP ROLE IF EXISTS "+group) })
+	for _, stmt := range []string{"DROP ROLE IF EXISTS " + group, "CREATE ROLE " + group, "GRANT SELECT ON " + versionTable + " TO " + group} {
+		if _, err := owner.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	db := loginRole(t, writesAllMember, "",
+		"REVOKE SELECT ON "+versionTable+" FROM "+member,
+		"GRANT "+group+" TO "+member,
+		"GRANT "+pgschema.WriteAllDataRole+" TO "+member)
+	if err := CheckSchema(ctx, db); !errors.Is(err, ErrRuntimeRole) || !strings.Contains(err.Error(), pgschema.WriteAllDataRole) {
+		t.Errorf("CheckSchema as a member of %s = %v, want ErrRuntimeRole naming it", pgschema.WriteAllDataRole, err)
+	}
+}
 
 // sqlDatabase is the database the test runs in, and its owner, to give it
 // back to.

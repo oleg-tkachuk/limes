@@ -75,7 +75,8 @@ func ReadSchemaVersion(ctx context.Context, db DB) (SchemaVersion, error) {
 // itself, or one it can act as (SET ROLE) or inherits from. It refuses so
 // too the database's owner and a member of pg_maintain, which row-level
 // security holds but which may lock any store table with no grant on it,
-// stalling migrations and calls. The owner
+// stalling migrations and calls, and a member of pg_write_all_data, which
+// may write the version table with no grant on it. The owner
 // migrates; a role that owns nothing serves (migrate.Options.RuntimeRoles).
 var ErrRuntimeRole = fmt.Errorf("%w: pgstore: the store is served by a role row-level security does not hold", limes.ErrInvalidConfig)
 
@@ -88,7 +89,9 @@ var ErrRuntimeRole = fmt.Errorf("%w: pgstore: the store is served by a role row-
 // database's owner, or a member of pgschema.MaintainRole (none before
 // PostgreSQL 17), which may hold any store table's lock with no grant on it
 // — an ANALYZE or a LOCK left open holds back every migration, and an
-// ACCESS EXCLUSIVE one every store call too. It asks of
+// ACCESS EXCLUSIVE one every store call too; a member of
+// pgschema.WriteAllDataRole, which may write the version table, and so a
+// version a migration never applied, with no grant on it. It asks of
 // the session's role and of the role the connection logged in as as well as
 // the current one: a session opened as one of these that SET ROLE, or SET
 // SESSION AUTHORIZATION, to another can RESET either back. The login role is
@@ -119,7 +122,9 @@ SELECT
     EXISTS (SELECT 1 FROM serving s, pg_catalog.pg_database d
             WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database() AND pg_catalog.pg_has_role(s.role, d.datdba, 'MEMBER'))
     OR EXISTS (SELECT 1 FROM serving s
-               WHERE pg_catalog.pg_has_role(s.role, pg_catalog.to_regrole('` + pgschema.MaintainRole + `')::pg_catalog.oid, 'MEMBER'))`
+               WHERE pg_catalog.pg_has_role(s.role, pg_catalog.to_regrole('` + pgschema.MaintainRole + `')::pg_catalog.oid, 'MEMBER')),
+    EXISTS (SELECT 1 FROM serving s
+            WHERE pg_catalog.pg_has_role(s.role, pg_catalog.to_regrole('` + pgschema.WriteAllDataRole + `')::pg_catalog.oid, 'MEMBER'))`
 
 // ErrSchemaRefused is CheckSchema finding a store that migrate.Run refuses:
 // a version table holding no version or more than one (ReadSchemaVersion
@@ -163,7 +168,8 @@ func checkShape(ctx context.Context, db DB) error {
 // ErrSchemaRefused when it is, but migrate.Run would refuse it,
 // and ErrRuntimeRole when db is served by a role row-level security does not
 // hold to its tenant, so a store over it would isolate no tenant, or by one
-// that may lock any of its tables with no grant (ErrRuntimeRole). A
+// that may lock any of its tables, or write its version, with no grant
+// (ErrRuntimeRole). A
 // deployment with one role for migrating and serving is refused so, on
 // purpose and with no option to pass: create a role that owns nothing,
 // grant it with migrate.Options.RuntimeRoles and serve as it
@@ -179,8 +185,8 @@ func CheckSchema(ctx context.Context, db DB) error {
 	if err := checkShape(ctx, db); err != nil {
 		return err
 	}
-	var super, bypass, owns, locks bool
-	if err := db.QueryRow(ctx, sqlRuntimeRole, schema).Scan(&super, &bypass, &owns, &locks); err != nil {
+	var super, bypass, owns, locks, writes bool
+	if err := db.QueryRow(ctx, sqlRuntimeRole, schema).Scan(&super, &bypass, &owns, &locks, &writes); err != nil {
 		return fmt.Errorf("pgstore: runtime role: %w", err)
 	}
 	switch {
@@ -192,6 +198,9 @@ func CheckSchema(ctx context.Context, db DB) error {
 		return fmt.Errorf("%w: it owns, or can act as a role that owns, %s or something in it", ErrRuntimeRole, schema)
 	case locks:
 		return fmt.Errorf("%w: it owns the database, or is or can act as a member of %s, either of which may lock any table of %s", ErrRuntimeRole, pgschema.MaintainRole, schema)
+	case writes:
+		return fmt.Errorf("%w: it is, or can act as, a member of %s, which may write %s with no grant on it; REVOKE %s FROM it",
+			ErrRuntimeRole, pgschema.WriteAllDataRole, versionTable, pgschema.WriteAllDataRole)
 	}
 	return nil
 }

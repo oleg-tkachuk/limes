@@ -90,7 +90,7 @@ func TestAForeignTableIsNoLostVersion(t *testing.T) {
 }
 
 // sqlSecondVersion writes a second version row, which only the version
-// table's owner can.
+// table's owner can in a store Run accepts.
 const sqlSecondVersion = "INSERT INTO " + versionTable + " SELECT max(version) + 1 FROM " + versionTable
 
 // A version table holding more than one version is refused, not read for

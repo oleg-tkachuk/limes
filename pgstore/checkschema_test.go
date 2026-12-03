@@ -52,10 +52,14 @@ func TestCheckSchema(t *testing.T) {
 // counterSequence is a sequence of the store, which the counters draw from.
 const counterSequence = schema + ".counter_seq"
 
+// writesAllRole is a role a case grants reads of the version table and
+// makes a member of pgschema.WriteAllDataRole, which may write it.
+const writesAllRole = "limes_check_writes_all"
+
 // CheckSchema refuses, with ErrSchemaRefused, a store at the right version
-// that migrate.Run refuses: a version table not as Setup made it, or a
-// table or sequence of the store left unlogged. Each refusal clears with its
-// remedy.
+// that migrate.Run refuses: a version table not as Setup made it, a role
+// granted it that may write it through a predefined role, or a table or
+// sequence of the store left unlogged. Each refusal clears with its remedy.
 func TestCheckSchemaRefusesAStoreRunRefuses(t *testing.T) {
 	ctx := t.Context()
 	conn := pg.FreshConn(t, freshDatabase)
@@ -67,6 +71,9 @@ func TestCheckSchemaRefusesAStoreRunRefuses(t *testing.T) {
 		{"a write another role holds on the version table", "GRANT INSERT ON " + versionTable + " TO PUBLIC", "REVOKE INSERT ON " + versionTable + " FROM PUBLIC"},
 		{"an unlogged version table", "ALTER TABLE " + versionTable + " SET UNLOGGED", "ALTER TABLE " + versionTable + " SET LOGGED"},
 		{"an unlogged sequence", "ALTER SEQUENCE " + counterSequence + " SET UNLOGGED", "ALTER SEQUENCE " + counterSequence + " SET LOGGED"},
+		{"a granted role that writes every table",
+			"CREATE ROLE " + writesAllRole + "; GRANT SELECT ON " + versionTable + " TO " + writesAllRole + "; GRANT " + pgschema.WriteAllDataRole + " TO " + writesAllRole,
+			"REVOKE " + pgschema.WriteAllDataRole + " FROM " + writesAllRole + "; DROP OWNED BY " + writesAllRole + "; DROP ROLE " + writesAllRole},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := conn.Exec(ctx, tc.harm); err != nil {

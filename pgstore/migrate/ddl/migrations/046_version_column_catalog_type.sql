@@ -52,10 +52,17 @@ BEGIN
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a, pg_catalog.aclexplode(a.attacl) p
      WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
        AND p.grantee OPERATOR(pg_catalog.<>) c.relowner
-       AND p.privilege_type OPERATOR(pg_catalog.<>) 'SELECT')) THEN
+       AND p.privilege_type OPERATOR(pg_catalog.<>) 'SELECT')
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_roles w
+     WHERE w.oid OPERATOR(pg_catalog.<>) c.relowner AND NOT w.rolsuper
+       AND w.oid OPERATOR(pg_catalog.<>) pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid
+       AND (EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) wx WHERE wx.grantee OPERATOR(pg_catalog.=) w.oid)
+         OR EXISTS (SELECT FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
+              WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid AND wy.grantee OPERATOR(pg_catalog.=) w.oid))
+       AND pg_catalog.pg_has_role(w.oid, pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid, 'MEMBER'))) THEN
     RAISE EXCEPTION USING ERRCODE = 'LM003',
       MESSAGE = 'limes or limes.schema_version is not owned by the role migrating, or is not as Setup made it',
-      HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, SET LOGGED, REPLICA IDENTITY DEFAULT, NOT OF if it is a typed table, ALTER COLUMN version DROP IDENTITY if it is an identity column, drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and each role named, CASCADE for one that granted it onward, then grant the runtime roles SELECT again)' OPERATOR(pg_catalog.||) COALESCE('; the roles holding more than SELECT on it: ' OPERATOR(pg_catalog.||)
+      HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, SET LOGGED, REPLICA IDENTITY DEFAULT, NOT OF if it is a typed table, ALTER COLUMN version DROP IDENTITY if it is an identity column, drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and each role named, CASCADE for one that granted it onward, then grant the runtime roles SELECT again), and take back from each role named a membership of pg_write_all_data (REVOKE pg_write_all_data FROM the role, or from the role it is a member through), which writes every table' OPERATOR(pg_catalog.||) COALESCE('; the roles holding more than SELECT on it: ' OPERATOR(pg_catalog.||)
         (SELECT (SELECT pg_catalog.string_agg(DISTINCT g.name, ', ' ORDER BY g.name) FROM (
     SELECT CASE WHEN p.grantee OPERATOR(pg_catalog.=) 0::pg_catalog.oid THEN 'PUBLIC'
       ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.grantee)) END AS name
@@ -64,7 +71,15 @@ BEGIN
             SELECT y.grantee, y.privilege_type FROM pg_catalog.pg_attribute a, pg_catalog.aclexplode(a.attacl) y
              WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid) p
      WHERE p.grantee OPERATOR(pg_catalog.<>) c.relowner
-       AND p.privilege_type OPERATOR(pg_catalog.<>) 'SELECT') g) FROM pg_catalog.pg_class c
+       AND p.privilege_type OPERATOR(pg_catalog.<>) 'SELECT'
+    UNION ALL
+    SELECT pg_catalog.quote_ident(w.rolname::pg_catalog.text) FROM pg_catalog.pg_roles w
+     WHERE w.oid OPERATOR(pg_catalog.<>) c.relowner AND NOT w.rolsuper
+       AND w.oid OPERATOR(pg_catalog.<>) pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid
+       AND (EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) wx WHERE wx.grantee OPERATOR(pg_catalog.=) w.oid)
+         OR EXISTS (SELECT FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
+              WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid AND wy.grantee OPERATOR(pg_catalog.=) w.oid))
+       AND pg_catalog.pg_has_role(w.oid, pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid, 'MEMBER')) g) FROM pg_catalog.pg_class c
           WHERE c.oid OPERATOR(pg_catalog.=) 'limes.schema_version'::pg_catalog.regclass), '');
   END IF;
   DECLARE
@@ -117,10 +132,17 @@ BEGIN
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a, pg_catalog.aclexplode(a.attacl) p
      WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
        AND p.grantee OPERATOR(pg_catalog.<>) c.relowner
-       AND p.privilege_type OPERATOR(pg_catalog.<>) 'SELECT')) THEN
+       AND p.privilege_type OPERATOR(pg_catalog.<>) 'SELECT')
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_roles w
+     WHERE w.oid OPERATOR(pg_catalog.<>) c.relowner AND NOT w.rolsuper
+       AND w.oid OPERATOR(pg_catalog.<>) pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid
+       AND (EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) wx WHERE wx.grantee OPERATOR(pg_catalog.=) w.oid)
+         OR EXISTS (SELECT FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
+              WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid AND wy.grantee OPERATOR(pg_catalog.=) w.oid))
+       AND pg_catalog.pg_has_role(w.oid, pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid, 'MEMBER'))) THEN
     RAISE EXCEPTION USING ERRCODE = 'LM003',
       MESSAGE = 'limes or limes.schema_version is not owned by the role migrating, or is not as Setup made it',
-      HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, SET LOGGED, REPLICA IDENTITY DEFAULT, NOT OF if it is a typed table, ALTER COLUMN version DROP IDENTITY if it is an identity column, drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and each role named, CASCADE for one that granted it onward, then grant the runtime roles SELECT again)' OPERATOR(pg_catalog.||) COALESCE('; the roles holding more than SELECT on it: ' OPERATOR(pg_catalog.||)
+      HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, SET LOGGED, REPLICA IDENTITY DEFAULT, NOT OF if it is a typed table, ALTER COLUMN version DROP IDENTITY if it is an identity column, drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and each role named, CASCADE for one that granted it onward, then grant the runtime roles SELECT again), and take back from each role named a membership of pg_write_all_data (REVOKE pg_write_all_data FROM the role, or from the role it is a member through), which writes every table' OPERATOR(pg_catalog.||) COALESCE('; the roles holding more than SELECT on it: ' OPERATOR(pg_catalog.||)
         (SELECT (SELECT pg_catalog.string_agg(DISTINCT g.name, ', ' ORDER BY g.name) FROM (
     SELECT CASE WHEN p.grantee OPERATOR(pg_catalog.=) 0::pg_catalog.oid THEN 'PUBLIC'
       ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.grantee)) END AS name
@@ -129,7 +151,15 @@ BEGIN
             SELECT y.grantee, y.privilege_type FROM pg_catalog.pg_attribute a, pg_catalog.aclexplode(a.attacl) y
              WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid) p
      WHERE p.grantee OPERATOR(pg_catalog.<>) c.relowner
-       AND p.privilege_type OPERATOR(pg_catalog.<>) 'SELECT') g) FROM pg_catalog.pg_class c
+       AND p.privilege_type OPERATOR(pg_catalog.<>) 'SELECT'
+    UNION ALL
+    SELECT pg_catalog.quote_ident(w.rolname::pg_catalog.text) FROM pg_catalog.pg_roles w
+     WHERE w.oid OPERATOR(pg_catalog.<>) c.relowner AND NOT w.rolsuper
+       AND w.oid OPERATOR(pg_catalog.<>) pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid
+       AND (EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) wx WHERE wx.grantee OPERATOR(pg_catalog.=) w.oid)
+         OR EXISTS (SELECT FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
+              WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid AND wy.grantee OPERATOR(pg_catalog.=) w.oid))
+       AND pg_catalog.pg_has_role(w.oid, pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid, 'MEMBER')) g) FROM pg_catalog.pg_class c
           WHERE c.oid OPERATOR(pg_catalog.=) 'limes.schema_version'::pg_catalog.regclass), '');
   END IF;
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
