@@ -41,15 +41,38 @@ const (
 // one, counted without running any operator of the column's type.
 const sqlSchemaVersion = `SELECT version, pg_catalog.count(*) OVER () FROM ONLY ` + versionTable + ` LIMIT 1`
 
+// sqlVersionColumnInt4 is whether the version column of the table $1 is of
+// the catalog's int4 or a domain over it, the types the version guard reads;
+// no row when there is no such table. It reads only the catalog, and names
+// it in full.
+const sqlVersionColumnInt4 = `SELECT a.atttypid OPERATOR(pg_catalog.=) 'pg_catalog.int4'::pg_catalog.regtype
+    OR EXISTS (SELECT FROM pg_catalog.pg_type t
+      WHERE t.oid OPERATOR(pg_catalog.=) a.atttypid
+        AND t.typtype OPERATOR(pg_catalog.=) '` + pgschema.TyptypeDomain + `'
+        AND t.typbasetype OPERATOR(pg_catalog.=) 'pg_catalog.int4'::pg_catalog.regtype)
+  FROM pg_catalog.pg_attribute a
+ WHERE a.attrelid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1::pg_catalog.text)::pg_catalog.oid
+   AND a.attname OPERATOR(pg_catalog.=) $2::pg_catalog.name AND NOT a.attisdropped`
+
 // ReadSchemaVersion reads the schema's version. It needs only SELECT on the
 // version table, which pgstore/migrate grants each runtime role. A version
-// table holding no version, or more than one, is ErrSchemaRefused.
+// table holding no version, or more than one, or a version column of a type
+// other than int4 or a domain over it, which migrate.Run refuses unread, is
+// ErrSchemaRefused; such a column is not read.
 func ReadSchemaVersion(ctx context.Context, db DB) (SchemaVersion, error) {
 	v := SchemaVersion{Expected: pgschema.Version}
+	var int4 bool
+	err := db.QueryRow(ctx, sqlVersionColumnInt4, versionTable, pgschema.VersionColumn).Scan(&int4)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return SchemaVersion{}, fmt.Errorf("pgstore: version column type: %w", err)
+	}
+	if err == nil && !int4 {
+		return SchemaVersion{}, fmt.Errorf("%w: %s.%s %s; %s", ErrSchemaRefused, versionTable, pgschema.VersionColumn, pgschema.VersionTypeMessage, pgschema.VersionTypeRemedy)
+	}
 	// tern keeps the version as an int4.
 	var applied int32
 	var rows int64
-	err := db.QueryRow(ctx, sqlSchemaVersion).Scan(&applied, &rows)
+	err = db.QueryRow(ctx, sqlSchemaVersion).Scan(&applied, &rows)
 	// With no version table — migrate.Run never ran here — no migration has
 	// been applied: version 0, not an outage.
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && (pgErr.Code == undefinedTable || pgErr.Code == invalidSchemaName) {
@@ -75,7 +98,8 @@ func ReadSchemaVersion(ctx context.Context, db DB) (SchemaVersion, error) {
 // itself, or one it can act as (SET ROLE) or inherits from. It refuses so
 // too the database's owner and a member of pg_maintain, which row-level
 // security holds but which may lock any store table with no grant on it,
-// stalling migrations and calls. The owner
+// stalling migrations and calls, and a member of pg_write_all_data, which
+// may write the version table with no grant on it. The owner
 // migrates; a role that owns nothing serves (migrate.Options.RuntimeRoles).
 var ErrRuntimeRole = fmt.Errorf("%w: pgstore: the store is served by a role row-level security does not hold", limes.ErrInvalidConfig)
 
@@ -88,7 +112,9 @@ var ErrRuntimeRole = fmt.Errorf("%w: pgstore: the store is served by a role row-
 // database's owner, or a member of pgschema.MaintainRole (none before
 // PostgreSQL 17), which may hold any store table's lock with no grant on it
 // — an ANALYZE or a LOCK left open holds back every migration, and an
-// ACCESS EXCLUSIVE one every store call too. It asks of
+// ACCESS EXCLUSIVE one every store call too; a member of
+// pgschema.WriteAllDataRole, which may write the version table, and so a
+// version a migration never applied, with no grant on it. It asks of
 // the session's role and of the role the connection logged in as as well as
 // the current one: a session opened as one of these that SET ROLE, or SET
 // SESSION AUTHORIZATION, to another can RESET either back. The login role is
@@ -119,12 +145,16 @@ SELECT
     EXISTS (SELECT 1 FROM serving s, pg_catalog.pg_database d
             WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database() AND pg_catalog.pg_has_role(s.role, d.datdba, 'MEMBER'))
     OR EXISTS (SELECT 1 FROM serving s
-               WHERE pg_catalog.pg_has_role(s.role, pg_catalog.to_regrole('` + pgschema.MaintainRole + `')::pg_catalog.oid, 'MEMBER'))`
+               WHERE pg_catalog.pg_has_role(s.role, pg_catalog.to_regrole('` + pgschema.MaintainRole + `')::pg_catalog.oid, 'MEMBER')),
+    EXISTS (SELECT 1 FROM serving s
+            WHERE pg_catalog.pg_has_role(s.role, pg_catalog.to_regrole('` + pgschema.WriteAllDataRole + `')::pg_catalog.oid, 'MEMBER'))`
 
 // ErrSchemaRefused is CheckSchema finding a store that migrate.Run refuses:
-// a version table holding no version or more than one (ReadSchemaVersion
-// returns it too), not as Setup made it (pgschema.VersionTableShape), or a table or sequence of the store
-// left unlogged, which crash recovery or a failover empties.
+// a version table holding no version or more than one, or whose version
+// column is of a type other than int4 or a domain over it (ReadSchemaVersion
+// returns it too), not as Setup made it (pgschema.VersionTableShape), or a
+// table or sequence of the store left unlogged, which crash recovery or a
+// failover empties.
 var ErrSchemaRefused = fmt.Errorf("%w: pgstore: the store is not as migrate.Run leaves it", limes.ErrInvalidConfig)
 
 // sqlVersionTableShape is whether the version table $1 is as Setup made it
@@ -163,7 +193,8 @@ func checkShape(ctx context.Context, db DB) error {
 // ErrSchemaRefused when it is, but migrate.Run would refuse it,
 // and ErrRuntimeRole when db is served by a role row-level security does not
 // hold to its tenant, so a store over it would isolate no tenant, or by one
-// that may lock any of its tables with no grant (ErrRuntimeRole). A
+// that may lock any of its tables, or write its version, with no grant
+// (ErrRuntimeRole). A
 // deployment with one role for migrating and serving is refused so, on
 // purpose and with no option to pass: create a role that owns nothing,
 // grant it with migrate.Options.RuntimeRoles and serve as it
@@ -179,8 +210,8 @@ func CheckSchema(ctx context.Context, db DB) error {
 	if err := checkShape(ctx, db); err != nil {
 		return err
 	}
-	var super, bypass, owns, locks bool
-	if err := db.QueryRow(ctx, sqlRuntimeRole, schema).Scan(&super, &bypass, &owns, &locks); err != nil {
+	var super, bypass, owns, locks, writes bool
+	if err := db.QueryRow(ctx, sqlRuntimeRole, schema).Scan(&super, &bypass, &owns, &locks, &writes); err != nil {
 		return fmt.Errorf("pgstore: runtime role: %w", err)
 	}
 	switch {
@@ -192,6 +223,9 @@ func CheckSchema(ctx context.Context, db DB) error {
 		return fmt.Errorf("%w: it owns, or can act as a role that owns, %s or something in it", ErrRuntimeRole, schema)
 	case locks:
 		return fmt.Errorf("%w: it owns the database, or is or can act as a member of %s, either of which may lock any table of %s", ErrRuntimeRole, pgschema.MaintainRole, schema)
+	case writes:
+		return fmt.Errorf("%w: it is, or can act as, a member of %s, which may write %s with no grant on it; REVOKE %s FROM it",
+			ErrRuntimeRole, pgschema.WriteAllDataRole, versionTable, pgschema.WriteAllDataRole)
 	}
 	return nil
 }

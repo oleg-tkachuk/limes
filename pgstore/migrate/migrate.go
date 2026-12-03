@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/oleg-tkachuk/limes/pgstore/internal/pgschema"
 	"github.com/oleg-tkachuk/limes/pgstore/migrate/ddl"
@@ -94,7 +95,9 @@ type Options struct {
 // longer than pgschema.VersionLockTimeout, nor reads the version waiting
 // longer, and refuses, with limes.ErrInvalidConfig, a table another session
 // holds past it. It waits for the migration lock until ctx ends, and then
-// names the sessions holding it: any role that can connect can take it.
+// names the sessions holding it — any role that can connect can take it —
+// and any prepared transaction holding it with no session, which holds it
+// until its owner or a superuser runs ROLLBACK PREPARED on it.
 //
 // Migration 014, which pgstore v0.31.0 brought, now builds its three indexes
 // CONCURRENTLY, outside a transaction, holding no writes, as every later
@@ -194,7 +197,9 @@ func ownSchema(ctx context.Context, conn *pgx.Conn, roles []string) error {
 // releaseVersionTable runs ddl.VersionGrants for roles on the version
 // table, in one transaction, when the role migrating owns it; a table it
 // does not own, or none, is left to the checks after it. Neither statement
-// runs code of the table's or of another role's.
+// runs code of the table's or of another role's. It waits for the table's
+// lock no longer than pgschema.VersionLockTimeout, as the guard does: a
+// lock held past it is errVersionBusy.
 func releaseVersionTable(ctx context.Context, conn *pgx.Conn, roles []string) error {
 	stmts, err := ddl.VersionGrants(roles)
 	if err != nil || len(stmts) == 0 {
@@ -212,6 +217,9 @@ func releaseVersionTable(ctx context.Context, conn *pgx.Conn, roles []string) er
 		return nil
 	}
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, sqlSetLocal, pgschema.SettingLockTimeout, pgschema.VersionLockTimeout); err != nil {
+			return err
+		}
 		for _, stmt := range stmts {
 			if _, err := tx.Exec(ctx, stmt); err != nil {
 				return err
@@ -220,7 +228,7 @@ func releaseVersionTable(ctx context.Context, conn *pgx.Conn, roles []string) er
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("migrate: take back the runtime roles' writes on the version table: %w", err)
+		return fmt.Errorf("migrate: take back the runtime roles' writes on the version table: %w", versionBusy(err))
 	}
 	return nil
 }
@@ -416,9 +424,13 @@ func takeLock(ctx context.Context, conn *pgx.Conn) error {
 }
 
 // lockHolders is err, from a wait for the migration lock that ended with
-// ctx, with the sessions holding the lock named: any role that can connect
-// can take its key, and one that keeps it holds every run off. A failure to
-// look them up leaves err as it is.
+// ctx, with what holds the lock named: a session, by its backend, role and
+// application — any role that can connect can take the key, and one that
+// keeps it holds every run off — or a prepared transaction, by its global
+// ID, owner and when it was prepared, which holds it with no session until
+// it is committed or rolled back. Each name is quoted in Go, so no control
+// character a role or a transaction ID carries reaches the error as it is.
+// A failure to look them up leaves err as it is.
 func lockHolders(ctx context.Context, conn *pgx.Conn, err error) error {
 	lookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
 	defer cancel()
@@ -426,11 +438,46 @@ func lockHolders(ctx context.Context, conn *pgx.Conn, err error) error {
 	if qerr != nil {
 		return err
 	}
-	holders, qerr := pgx.CollectRows(rows, pgx.RowTo[string])
+	holders, qerr := pgx.CollectRows(rows, pgx.RowToStructByPos[holderRow])
 	if qerr != nil || len(holders) == 0 {
 		return err
 	}
-	return fmt.Errorf("%w; held by %s", err, strings.Join(holders, ", "))
+	names := make([]string, len(holders))
+	prepared := false
+	for i, h := range holders {
+		names[i] = h.String()
+		prepared = prepared || h.GID.Valid
+	}
+	msg := fmt.Errorf("%w; held by %s", err, strings.Join(names, ", "))
+	if prepared {
+		return fmt.Errorf("%w; %s", msg, preparedHolderRemedy)
+	}
+	return msg
+}
+
+// preparedHolderRemedy is what to do about a prepared transaction holding
+// the migration lock.
+const preparedHolderRemedy = "a prepared transaction holds it until its owner or a superuser ends it " +
+	"with ROLLBACK PREPARED (or COMMIT PREPARED) and its global ID, in this database"
+
+// holderRow is one row of sqlLockHolders: a session's backend, role and
+// application, or, where PID is NULL, a prepared transaction's global ID,
+// owner and the time it was prepared.
+type holderRow struct {
+	PID         pgtype.Int4
+	User        pgtype.Text
+	Application pgtype.Text
+	GID         pgtype.Text
+	Owner       pgtype.Text
+	Prepared    pgtype.Timestamptz
+}
+
+// String names h as a run's error does, each name quoted.
+func (h holderRow) String() string {
+	if h.GID.Valid {
+		return fmt.Sprintf("prepared transaction %q (owner %q, prepared %s)", h.GID.String, h.Owner.String, h.Prepared.Time.UTC().Format(time.RFC3339))
+	}
+	return fmt.Sprintf("pid %d (user %q, application %q)", h.PID.Int32, h.User.String, h.Application.String)
 }
 
 // advisoryLockType and advisoryInt8Key are pg_locks.locktype of an advisory
@@ -438,25 +485,35 @@ func lockHolders(ctx context.Context, conn *pgx.Conn, err error) error {
 // into classid, its high 32 bits, and objid, its low ones.
 const (
 	advisoryLockType = "advisory"
-	advisoryInt8Key  = "1"
-	advisoryKeyShift = "32"
+	// transactionIDLockType is pg_locks.locktype of the lock a transaction
+	// holds on its own ID, a prepared one's included.
+	transactionIDLockType = "transactionid"
+	advisoryInt8Key       = "1"
+	advisoryKeyShift      = "32"
 	// lockHoldersNamed is how many holders an error names at most: one
 	// session holds the key alone, but sessions may share it.
 	lockHoldersNamed = "8"
 )
 
-// sqlLockHolders describes each session holding the advisory lock on key
-// $1 in this database, where advisory locks are scoped, pg_locks showing
-// every database's: its backend, the role it connected as, and its
-// application, quoted, since the session sets both.
-const sqlLockHolders = `SELECT pg_catalog.format('pid %s (user %L, application %L)', l.pid, a.usename, a.application_name)
-  FROM pg_catalog.pg_locks l LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid OPERATOR(pg_catalog.=) l.pid
+// sqlLockHolders reads what holds the advisory lock on key $1 in this
+// database, where advisory locks are scoped, pg_locks showing every
+// database's: a session's backend, the role it connected as and its
+// application, or, for a lock with no backend, the prepared transaction
+// holding it, found through the lock on its own transaction ID, which it
+// shares a virtual transaction with.
+const sqlLockHolders = `SELECT l.pid, a.usename::pg_catalog.text, a.application_name, p.gid, p.owner::pg_catalog.text, p.prepared
+  FROM pg_catalog.pg_locks l
+  LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid OPERATOR(pg_catalog.=) l.pid
+  LEFT JOIN pg_catalog.pg_locks x ON l.pid IS NULL AND x.pid IS NULL
+    AND x.locktype OPERATOR(pg_catalog.=) '` + transactionIDLockType + `'
+    AND x.virtualtransaction OPERATOR(pg_catalog.=) l.virtualtransaction
+  LEFT JOIN pg_catalog.pg_prepared_xacts p ON p.transaction OPERATOR(pg_catalog.=) x.transactionid
  WHERE l.locktype OPERATOR(pg_catalog.=) '` + advisoryLockType + `' AND l.granted
    AND l.database OPERATOR(pg_catalog.=) (SELECT d.oid FROM pg_catalog.pg_database d
      WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database())
    AND l.objsubid OPERATOR(pg_catalog.=) ` + advisoryInt8Key + `
    AND ((l.classid::pg_catalog.int8 OPERATOR(pg_catalog.<<) ` + advisoryKeyShift + `) OPERATOR(pg_catalog.|) l.objid::pg_catalog.int8) OPERATOR(pg_catalog.=) $1::pg_catalog.int8
- ORDER BY l.pid LIMIT ` + lockHoldersNamed
+ ORDER BY l.pid NULLS LAST, p.gid LIMIT ` + lockHoldersNamed
 
 // schemaVersion is the schema's version, and whether there is one to read
 // before the lock (sqlVersionReadable). The errors it returns are
@@ -475,6 +532,16 @@ func schemaVersion(ctx context.Context, conn *pgx.Conn) (int, bool, error) {
 	return v, err == nil, nil
 }
 
+// versionBusy is err as errVersionBusy, with what to do about it, when it
+// is a wait for the version table's lock that ran past
+// pgschema.VersionLockTimeout, and err itself otherwise.
+func versionBusy(err error) error {
+	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == pgerrcode.LockNotAvailable {
+		return errs.Errorf("%w: %s %s; %s: %w", errVersionBusy, versionTable, pgschema.VersionBusyMessage, pgschema.VersionBusyRemedy, err)
+	}
+	return err
+}
+
 // readVersion reads the version waiting for the table's lock no longer
 // than pgschema.VersionLockTimeout, as the guard does, in a transaction of
 // its own that puts the session's lock_timeout back as it ends; a lock held
@@ -487,11 +554,8 @@ func readVersion(ctx context.Context, conn *pgx.Conn) (int, error) {
 		}
 		return tx.QueryRow(ctx, sqlReadVersion).Scan(&v, &rows)
 	})
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == pgerrcode.LockNotAvailable {
-		return 0, errs.Errorf("%w: %s %s; %s: %w", errVersionBusy, versionTable, pgschema.VersionBusyMessage, pgschema.VersionBusyRemedy, err)
-	}
 	if err != nil {
-		return 0, err
+		return 0, versionBusy(err)
 	}
 	if rows != 1 {
 		return 0, fmt.Errorf("%w: %s %s (%d); %s", errVersionRows, versionTable, pgschema.VersionRowsMessage, rows, pgschema.VersionRowsRemedy)

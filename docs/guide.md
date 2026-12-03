@@ -1562,8 +1562,10 @@ stands in for the catalog's in a migration.
   `ddl.Setup` made it (a policy, trigger, rule, constraint, default, other
   column, an identity on its column, index, statistics object or child table on it, another table's
   foreign key referencing it, a type it is a typed table of, unlogged, a
-  replica identity other than its primary key, or a
-  privilege other than `SELECT` another role holds on it), whose code would
+  replica identity other than its primary key, a
+  privilege other than `SELECT` another role holds on it, or a role granted
+  it — a runtime role — that is a member of `pg_write_all_data`, which
+  writes every table with no grant on it), whose code would
   run as the role migrating, or which would let another role change or
   remove the version. On the version table it creates, `ddl.Setup` takes
   back every privilege but `SELECT` that the migrating role's default
@@ -1579,7 +1581,9 @@ stands in for the catalog's in a migration.
   `NOT OF`, drop what `ddl.Setup` did not make — another role's foreign key
   goes with the primary key, dropped `CASCADE` and added again — and revoke
   other roles' privileges on it, `CASCADE` from a role that granted them
-  onward. The refusal names the roles holding more than `SELECT` on it.
+  onward, and take back a membership of `pg_write_all_data`
+  (`REVOKE pg_write_all_data FROM ...`). The refusal names the roles
+  holding more than `SELECT` on it, those members among them.
   `migrate.Run` takes back itself what the
   runtime roles it grants (`Options.RuntimeRoles`) hold on it but `SELECT`,
   before it checks the table. An empty `limes.schema_version` beside a
@@ -1600,7 +1604,10 @@ stands in for the catalog's in a migration.
   of a role owning anything in the schema, or of one able to act as one of
   these. It refuses so too the database's owner and a member of
   `pg_maintain`: row-level security holds them, but either may lock any
-  store table with no grant on it and hold back every migration. It checks
+  store table with no grant on it and hold back every migration, and a
+  member of `pg_write_all_data`, which may write the version with none. A
+  member granted nothing, such as a managed service's administrative role
+  (`rds_superuser`), is neither the store's concern nor refused. It checks
   the session's role and the login role as well as the current one, since
   a session that switched with `SET ROLE` can switch back.
 - One role for both is refused on purpose, and no option lets it pass:
@@ -1622,7 +1629,11 @@ stands in for the catalog's in a migration.
 - `migrate.Run` holds the advisory lock every `tern` migration takes,
   which is reentrant per session: a consumer migrating with `tern` calls
   it on the connection its own run holds. It refuses a schema a later
-  pgstore migrated, with an error matching `limes.ErrInvalidConfig`.
+  pgstore migrated, with an error matching `limes.ErrInvalidConfig`. It
+  waits for that lock until its context ends, then names what holds it: a
+  session (backend, role and application), or a prepared transaction (its
+  global ID and owner), which holds the lock with no session until its
+  owner or a superuser runs `ROLLBACK PREPARED` on it.
 - Each transactional migration runs `READ COMMITTED`, whatever the
   defaults. Every migration that builds an index on an existing table
   builds it `CONCURRENTLY` and blocks no writes, so a `migrate.Run` at
@@ -1631,8 +1642,9 @@ stands in for the catalog's in a migration.
   version the package queries: `ErrSchemaMismatch` when it is behind
   (`migrate.Run` has not run) or ahead (a later pgstore migrated), and
   `ErrSchemaRefused` for a store at that version that `migrate.Run` would
-  refuse: a version table not as `ddl.Setup` made it, or a table or sequence
-  left unlogged. `ReadSchemaVersion` reports both numbers (`Applied`, `Expected`), with no
+  refuse: a version table not as `ddl.Setup` made it, a version column of
+  a type other than `int4` or a domain over it (not read), or a table or
+  sequence left unlogged. `ReadSchemaVersion` reports both numbers (`Applied`, `Expected`), with no
   more than SELECT on the version table.
 
 **Another migration tool.** Hand it the steps from `pgstore/migrate/ddl`,

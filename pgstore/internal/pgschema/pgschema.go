@@ -38,6 +38,16 @@ const VersionColumn = "version"
 // limes's own class, "LM".
 const SQLStateVersionType = "LM002"
 
+// VersionTypeMessage and VersionTypeRemedy are what a refusal of a version
+// column of a type other than the catalog's int4, or a domain over it, says.
+const (
+	VersionTypeMessage = "is of a type other than pg_catalog.int4"
+	VersionTypeRemedy  = "as its owner, ALTER TABLE " + VersionTable + " ALTER COLUMN " + VersionColumn + " TYPE pg_catalog.int4, then migrate again"
+)
+
+// TyptypeDomain is pg_type.typtype of a domain.
+const TyptypeDomain = "d"
+
 // SQLStateNotOwner is the SQLSTATE the version guard raises when the role
 // running it does not own the store's schema and version table, or the
 // table is not as Setup made it (VersionTableOwn): what else is on it runs
@@ -114,7 +124,8 @@ const (
 // there, so any one of them refuses the table. A composite type it is a
 // typed table of lets that type's owner drop it, an unlogged table is
 // emptied at crash recovery, and a privilege other than SELECT that
-// another role holds on it, or on its column, lets that role write the
+// another role holds on it, or on its column, or that a role granted one
+// holds through a membership of WriteAllDataRole, lets that role write the
 // version or attach code to it. It is an allow-list, not a list of what is
 // known to run code. A schema given to another role with ALTER SCHEMA ...
 // OWNER TO keeps its tables' owners, and whatever they put on them. Every
@@ -160,7 +171,30 @@ const VersionTableShape = `c.relkind OPERATOR(pg_catalog.=) '` + RelkindTable + 
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a, pg_catalog.aclexplode(a.attacl) p
      WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid
        AND p.grantee OPERATOR(pg_catalog.<>) c.relowner
-       AND p.privilege_type OPERATOR(pg_catalog.<>) '` + PrivilegeSelect + `')`
+       AND p.privilege_type OPERATOR(pg_catalog.<>) '` + PrivilegeSelect + `')
+   AND NOT EXISTS (SELECT FROM ` + writeAllDataMembers + `)`
+
+// WriteAllDataRole is the predefined role whose members may INSERT, UPDATE
+// and DELETE on every table, the version table included, with no privilege
+// on it that the table's ACL shows (PostgreSQL 14 and later).
+const WriteAllDataRole = "pg_write_all_data"
+
+// writeAllDataMembers is, for the version table as pg_class c, the roles
+// pg_roles w holding a privilege on it, at the table's level or a
+// column's — the runtime roles, which read it — other than its owner, a
+// superuser and WriteAllDataRole itself, that are members of
+// WriteAllDataRole: each may write the version as a grant on the table
+// would let it. A member holding no privilege on the table, such as a
+// managed service's administrative role, is not one: it is no role the
+// store is served as, and its operator may not revoke the membership. It
+// is no row where there is no such role.
+const writeAllDataMembers = `pg_catalog.pg_roles w
+     WHERE w.oid OPERATOR(pg_catalog.<>) c.relowner AND NOT w.rolsuper
+       AND w.oid OPERATOR(pg_catalog.<>) pg_catalog.to_regrole('` + WriteAllDataRole + `')::pg_catalog.oid
+       AND (EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) wx WHERE wx.grantee OPERATOR(pg_catalog.=) w.oid)
+         OR EXISTS (SELECT FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
+              WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid AND wy.grantee OPERATOR(pg_catalog.=) w.oid))
+       AND pg_catalog.pg_has_role(w.oid, pg_catalog.to_regrole('` + WriteAllDataRole + `')::pg_catalog.oid, 'MEMBER')`
 
 // ACLPublicGrantee is aclexplode's grantee of a privilege given to PUBLIC,
 // every role.
@@ -168,9 +202,9 @@ const ACLPublicGrantee = "0"
 
 // VersionTableGrantees is, for the version table as pg_class c, the roles
 // other than its owner holding a privilege on it other than SELECT, at the
-// table's level or a column's, comma-separated and quoted as REVOKE takes
-// them, PUBLIC as itself; NULL when there is none. Every name is the
-// catalog's, in full.
+// table's level or a column's, or, granted one, through a membership of
+// WriteAllDataRole, comma-separated and quoted as REVOKE takes them, PUBLIC as itself; NULL
+// when there is none. Every name is the catalog's, in full.
 const VersionTableGrantees = `(SELECT pg_catalog.string_agg(DISTINCT g.name, ', ' ORDER BY g.name) FROM (
     SELECT CASE WHEN p.grantee OPERATOR(pg_catalog.=) ` + ACLPublicGrantee + `::pg_catalog.oid THEN 'PUBLIC'
       ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.grantee)) END AS name
@@ -179,7 +213,9 @@ const VersionTableGrantees = `(SELECT pg_catalog.string_agg(DISTINCT g.name, ', 
             SELECT y.grantee, y.privilege_type FROM pg_catalog.pg_attribute a, pg_catalog.aclexplode(a.attacl) y
              WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid) p
      WHERE p.grantee OPERATOR(pg_catalog.<>) c.relowner
-       AND p.privilege_type OPERATOR(pg_catalog.<>) '` + PrivilegeSelect + `') g)`
+       AND p.privilege_type OPERATOR(pg_catalog.<>) '` + PrivilegeSelect + `'
+    UNION ALL
+    SELECT pg_catalog.quote_ident(w.rolname::pg_catalog.text) FROM ` + writeAllDataMembers + `) g)`
 
 // SQLVersionTableGrantees is VersionTableGrantees of the table named $1,
 // in one row: NULL when there is no such table either.
@@ -265,11 +301,14 @@ const NotOwnerMessage = "is not owned by the role migrating, or is not as Setup 
 // row-level security on, and an ownership change keeps the grants other
 // roles hold, TRIGGER among them, the table's persistence and the type it
 // is a typed table of, so the remedy names each. Another role's foreign key
-// sits on that role's table, which the owner drops with its primary key.
+// sits on that role's table, which the owner drops with its primary key. A
+// membership of WriteAllDataRole is no grant on the table, so it is taken
+// back from the role instead.
 const NotOwnerRemedy = "migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating " +
 	"(REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, " +
 	"SET LOGGED, REPLICA IDENTITY DEFAULT, NOT OF if it is a typed table, ALTER COLUMN version DROP IDENTITY if it is an identity column, " +
 	"drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, " +
 	"drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), " +
 	"and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and each role named, CASCADE for one that granted it onward, " +
-	"then grant the runtime roles SELECT again)"
+	"then grant the runtime roles SELECT again), and take back from each role named a membership of " + WriteAllDataRole +
+	" (REVOKE " + WriteAllDataRole + " FROM the role, or from the role it is a member through), which writes every table"

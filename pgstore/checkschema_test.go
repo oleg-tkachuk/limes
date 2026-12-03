@@ -52,10 +52,40 @@ func TestCheckSchema(t *testing.T) {
 // counterSequence is a sequence of the store, which the counters draw from.
 const counterSequence = schema + ".counter_seq"
 
+// sqlVersionColumnType gives the version column the type that follows it.
+const sqlVersionColumnType = "ALTER TABLE " + versionTable + " ALTER COLUMN version TYPE "
+
+// versionDomain is a domain over int4, a type of the version column that
+// the version guard rebinds rather than refuses.
+const versionDomain = "public.limes_version_domain"
+
+// CheckSchema reads a version column of a domain over int4, which Run
+// rebinds to int4 rather than refuses, as it reads one of int4.
+func TestCheckSchemaReadsAVersionColumnOfADomainOverInt4(t *testing.T) {
+	ctx := t.Context()
+	conn := pg.FreshConn(t, freshDatabase)
+	if err := migrate.Run(ctx, conn, migrate.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{"CREATE DOMAIN " + versionDomain + " AS pg_catalog.int4", sqlVersionColumnType + versionDomain} {
+		if _, err := conn.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	if v, err := ReadSchemaVersion(ctx, conn); err != nil || v.Applied != v.Expected {
+		t.Errorf("ReadSchemaVersion of a domain over int4 = %+v, %v", v, err)
+	}
+}
+
+// writesAllRole is a role a case grants reads of the version table and
+// makes a member of pgschema.WriteAllDataRole, which may write it.
+const writesAllRole = "limes_check_writes_all"
+
 // CheckSchema refuses, with ErrSchemaRefused, a store at the right version
-// that migrate.Run refuses: a version table not as Setup made it, or a
-// table or sequence of the store left unlogged. Each refusal clears with its
-// remedy.
+// that migrate.Run refuses: a version table not as Setup made it, a version
+// column of a type other than int4, a role granted it that may write it
+// through a predefined role, or a table or sequence of the store left
+// unlogged. Each refusal clears with its remedy.
 func TestCheckSchemaRefusesAStoreRunRefuses(t *testing.T) {
 	ctx := t.Context()
 	conn := pg.FreshConn(t, freshDatabase)
@@ -67,6 +97,11 @@ func TestCheckSchemaRefusesAStoreRunRefuses(t *testing.T) {
 		{"a write another role holds on the version table", "GRANT INSERT ON " + versionTable + " TO PUBLIC", "REVOKE INSERT ON " + versionTable + " FROM PUBLIC"},
 		{"an unlogged version table", "ALTER TABLE " + versionTable + " SET UNLOGGED", "ALTER TABLE " + versionTable + " SET LOGGED"},
 		{"an unlogged sequence", "ALTER SEQUENCE " + counterSequence + " SET UNLOGGED", "ALTER SEQUENCE " + counterSequence + " SET LOGGED"},
+		{"an int8 version column", sqlVersionColumnType + "pg_catalog.int8", sqlVersionColumnType + "pg_catalog.int4"},
+		{"a text version column", sqlVersionColumnType + "pg_catalog.text", sqlVersionColumnType + "pg_catalog.int4 USING version::pg_catalog.int4"},
+		{"a granted role that writes every table",
+			"CREATE ROLE " + writesAllRole + "; GRANT SELECT ON " + versionTable + " TO " + writesAllRole + "; GRANT " + pgschema.WriteAllDataRole + " TO " + writesAllRole,
+			"REVOKE " + pgschema.WriteAllDataRole + " FROM " + writesAllRole + "; DROP OWNED BY " + writesAllRole + "; DROP ROLE " + writesAllRole},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := conn.Exec(ctx, tc.harm); err != nil {
