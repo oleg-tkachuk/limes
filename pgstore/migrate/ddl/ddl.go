@@ -112,10 +112,10 @@ BEGIN
       JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) a.atttypid
       WHERE a.attrelid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass
         AND a.attname OPERATOR(pg_catalog.=) '` + pgschema.VersionColumn + `'
-        AND t.typtype OPERATOR(pg_catalog.=) '` + typtypeDomain + `'
+        AND t.typtype OPERATOR(pg_catalog.=) '` + pgschema.TyptypeDomain + `'
         AND t.typbasetype OPERATOR(pg_catalog.=) 'pg_catalog.int4'::pg_catalog.regtype) THEN
       RAISE EXCEPTION USING ERRCODE = '` + pgschema.SQLStateVersionType + `',
-        MESSAGE = '` + versionTable + `.` + pgschema.VersionColumn + ` is of a type other than pg_catalog.int4';
+        MESSAGE = '` + versionTable + `.` + pgschema.VersionColumn + ` ` + pgschema.VersionTypeMessage + `';
     END IF;
     ALTER TABLE ` + versionTable + ` ALTER COLUMN ` + pgschema.VersionColumn + ` TYPE pg_catalog.int4;
   END IF;
@@ -162,9 +162,6 @@ const sqlLockVersion = `  DECLARE
       MESSAGE = '` + versionTable + ` ` + pgschema.VersionBusyMessage + `',
       HINT = '` + pgschema.VersionBusyRemedy + `';
   END;`
-
-// typtypeDomain is pg_type.typtype of a domain.
-const typtypeDomain = "d"
 
 // record is the statement that records the step's version, so
 // pgstore.CheckSchema reads it and pgstore/migrate carries on from it. It

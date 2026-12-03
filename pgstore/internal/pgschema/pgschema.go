@@ -38,6 +38,16 @@ const VersionColumn = "version"
 // limes's own class, "LM".
 const SQLStateVersionType = "LM002"
 
+// VersionTypeMessage and VersionTypeRemedy are what a refusal of a version
+// column of a type other than the catalog's int4, or a domain over it, says.
+const (
+	VersionTypeMessage = "is of a type other than pg_catalog.int4"
+	VersionTypeRemedy  = "as its owner, ALTER TABLE " + VersionTable + " ALTER COLUMN " + VersionColumn + " TYPE pg_catalog.int4, then migrate again"
+)
+
+// TyptypeDomain is pg_type.typtype of a domain.
+const TyptypeDomain = "d"
+
 // SQLStateNotOwner is the SQLSTATE the version guard raises when the role
 // running it does not own the store's schema and version table, or the
 // table is not as Setup made it (VersionTableOwn): what else is on it runs

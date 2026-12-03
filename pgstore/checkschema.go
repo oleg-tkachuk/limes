@@ -41,15 +41,38 @@ const (
 // one, counted without running any operator of the column's type.
 const sqlSchemaVersion = `SELECT version, pg_catalog.count(*) OVER () FROM ONLY ` + versionTable + ` LIMIT 1`
 
+// sqlVersionColumnInt4 is whether the version column of the table $1 is of
+// the catalog's int4 or a domain over it, the types the version guard reads;
+// no row when there is no such table. It reads only the catalog, and names
+// it in full.
+const sqlVersionColumnInt4 = `SELECT a.atttypid OPERATOR(pg_catalog.=) 'pg_catalog.int4'::pg_catalog.regtype
+    OR EXISTS (SELECT FROM pg_catalog.pg_type t
+      WHERE t.oid OPERATOR(pg_catalog.=) a.atttypid
+        AND t.typtype OPERATOR(pg_catalog.=) '` + pgschema.TyptypeDomain + `'
+        AND t.typbasetype OPERATOR(pg_catalog.=) 'pg_catalog.int4'::pg_catalog.regtype)
+  FROM pg_catalog.pg_attribute a
+ WHERE a.attrelid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($1::pg_catalog.text)::pg_catalog.oid
+   AND a.attname OPERATOR(pg_catalog.=) $2::pg_catalog.name AND NOT a.attisdropped`
+
 // ReadSchemaVersion reads the schema's version. It needs only SELECT on the
 // version table, which pgstore/migrate grants each runtime role. A version
-// table holding no version, or more than one, is ErrSchemaRefused.
+// table holding no version, or more than one, or a version column of a type
+// other than int4 or a domain over it, which migrate.Run refuses unread, is
+// ErrSchemaRefused; such a column is not read.
 func ReadSchemaVersion(ctx context.Context, db DB) (SchemaVersion, error) {
 	v := SchemaVersion{Expected: pgschema.Version}
+	var int4 bool
+	err := db.QueryRow(ctx, sqlVersionColumnInt4, versionTable, pgschema.VersionColumn).Scan(&int4)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return SchemaVersion{}, fmt.Errorf("pgstore: version column type: %w", err)
+	}
+	if err == nil && !int4 {
+		return SchemaVersion{}, fmt.Errorf("%w: %s.%s %s; %s", ErrSchemaRefused, versionTable, pgschema.VersionColumn, pgschema.VersionTypeMessage, pgschema.VersionTypeRemedy)
+	}
 	// tern keeps the version as an int4.
 	var applied int32
 	var rows int64
-	err := db.QueryRow(ctx, sqlSchemaVersion).Scan(&applied, &rows)
+	err = db.QueryRow(ctx, sqlSchemaVersion).Scan(&applied, &rows)
 	// With no version table — migrate.Run never ran here — no migration has
 	// been applied: version 0, not an outage.
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && (pgErr.Code == undefinedTable || pgErr.Code == invalidSchemaName) {
@@ -127,9 +150,11 @@ SELECT
             WHERE pg_catalog.pg_has_role(s.role, pg_catalog.to_regrole('` + pgschema.WriteAllDataRole + `')::pg_catalog.oid, 'MEMBER'))`
 
 // ErrSchemaRefused is CheckSchema finding a store that migrate.Run refuses:
-// a version table holding no version or more than one (ReadSchemaVersion
-// returns it too), not as Setup made it (pgschema.VersionTableShape), or a table or sequence of the store
-// left unlogged, which crash recovery or a failover empties.
+// a version table holding no version or more than one, or whose version
+// column is of a type other than int4 or a domain over it (ReadSchemaVersion
+// returns it too), not as Setup made it (pgschema.VersionTableShape), or a
+// table or sequence of the store left unlogged, which crash recovery or a
+// failover empties.
 var ErrSchemaRefused = fmt.Errorf("%w: pgstore: the store is not as migrate.Run leaves it", limes.ErrInvalidConfig)
 
 // sqlVersionTableShape is whether the version table $1 is as Setup made it
