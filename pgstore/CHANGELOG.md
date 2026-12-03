@@ -2,6 +2,16 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.14](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.13...pgstore%2Fv0.85.14) (2026-12-03)
+
+### Bug Fixes
+
+* **pgstore:** bound the wait to take back the runtime roles' writes ([a3af133](https://github.com/oleg-tkachuk/limes/commit/a3af1330ba0af8184c9a11046eb1e7762379d86d))
+* **pgstore:** name a prepared transaction holding the migration lock ([60c8169](https://github.com/oleg-tkachuk/limes/commit/60c81690ea21b2268809b2843acae73d4548e0c6))
+* **pgstore:** qualify the record Setup reads the version table's grants into ([2655d19](https://github.com/oleg-tkachuk/limes/commit/2655d1902e727ab7e741013f5b8be542319041c3))
+* **pgstore:** refuse a runtime role that writes every table through pg_write_all_data ([e196597](https://github.com/oleg-tkachuk/limes/commit/e196597b2968e20aa93465624635c71b856760bc))
+* **pgstore:** refuse in CheckSchema a version column of a type Run refuses ([d5d6bc6](https://github.com/oleg-tkachuk/limes/commit/d5d6bc6efdedc56e03d6bd0a2bd989d321e6a7a7))
+
 ## [0.85.13](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.12...pgstore%2Fv0.85.13) (2026-12-03)
 
 ### Bug Fixes
