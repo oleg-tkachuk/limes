@@ -220,11 +220,11 @@ breaking changes first, before bumping. Each module's `CHANGELOG.md` holds
 them: [CHANGELOG.md](CHANGELOG.md) for limes, `<module>/CHANGELOG.md` for a
 nested one.
 
-A release is not cut for every merge
-([release-policy.json](.github/release/release-policy.json)). A module is due
-once three commits that cut a minor, or five that cut a patch, have gathered
-since its last release; a breaking change or a `security` fix is due at
-once. The Release workflow can also be run by hand. One release pull request
+Every commit that cuts a release of a module releases it
+([release-policy.json](.github/release/release-policy.json)): a fix bumps
+its module's patch, a feature its minor, and a breaking change or a
+`security` fix is due at once too. The Release workflow can also be run by
+hand. One release pull request
 carries every module due
 ([ADR-0016](docs/adr/0016-one-release-commit.md)): each one's changelog
 entry and, when limes is released, the raised `require` of limes in every
