@@ -194,7 +194,9 @@ func ownSchema(ctx context.Context, conn *pgx.Conn, roles []string) error {
 // releaseVersionTable runs ddl.VersionGrants for roles on the version
 // table, in one transaction, when the role migrating owns it; a table it
 // does not own, or none, is left to the checks after it. Neither statement
-// runs code of the table's or of another role's.
+// runs code of the table's or of another role's. It waits for the table's
+// lock no longer than pgschema.VersionLockTimeout, as the guard does: a
+// lock held past it is errVersionBusy.
 func releaseVersionTable(ctx context.Context, conn *pgx.Conn, roles []string) error {
 	stmts, err := ddl.VersionGrants(roles)
 	if err != nil || len(stmts) == 0 {
@@ -212,6 +214,9 @@ func releaseVersionTable(ctx context.Context, conn *pgx.Conn, roles []string) er
 		return nil
 	}
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, sqlSetLocal, pgschema.SettingLockTimeout, pgschema.VersionLockTimeout); err != nil {
+			return err
+		}
 		for _, stmt := range stmts {
 			if _, err := tx.Exec(ctx, stmt); err != nil {
 				return err
@@ -220,7 +225,7 @@ func releaseVersionTable(ctx context.Context, conn *pgx.Conn, roles []string) er
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("migrate: take back the runtime roles' writes on the version table: %w", err)
+		return fmt.Errorf("migrate: take back the runtime roles' writes on the version table: %w", versionBusy(err))
 	}
 	return nil
 }
@@ -475,6 +480,16 @@ func schemaVersion(ctx context.Context, conn *pgx.Conn) (int, bool, error) {
 	return v, err == nil, nil
 }
 
+// versionBusy is err as errVersionBusy, with what to do about it, when it
+// is a wait for the version table's lock that ran past
+// pgschema.VersionLockTimeout, and err itself otherwise.
+func versionBusy(err error) error {
+	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == pgerrcode.LockNotAvailable {
+		return errs.Errorf("%w: %s %s; %s: %w", errVersionBusy, versionTable, pgschema.VersionBusyMessage, pgschema.VersionBusyRemedy, err)
+	}
+	return err
+}
+
 // readVersion reads the version waiting for the table's lock no longer
 // than pgschema.VersionLockTimeout, as the guard does, in a transaction of
 // its own that puts the session's lock_timeout back as it ends; a lock held
@@ -487,11 +502,8 @@ func readVersion(ctx context.Context, conn *pgx.Conn) (int, error) {
 		}
 		return tx.QueryRow(ctx, sqlReadVersion).Scan(&v, &rows)
 	})
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == pgerrcode.LockNotAvailable {
-		return 0, errs.Errorf("%w: %s %s; %s: %w", errVersionBusy, versionTable, pgschema.VersionBusyMessage, pgschema.VersionBusyRemedy, err)
-	}
 	if err != nil {
-		return 0, err
+		return 0, versionBusy(err)
 	}
 	if rows != 1 {
 		return 0, fmt.Errorf("%w: %s %s (%d); %s", errVersionRows, versionTable, pgschema.VersionRowsMessage, rows, pgschema.VersionRowsRemedy)

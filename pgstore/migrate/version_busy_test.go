@@ -94,6 +94,10 @@ func TestTheGuardPutsTheLockTimeoutBack(t *testing.T) {
 // only reads it shows, which LM005's remedy names.
 const remedyBufferPin = "BufferPin"
 
+// sqlRuntimeRoleWrites gives runtimeRole the write on the version table an
+// owner gave a runtime role before an upgrade.
+const sqlRuntimeRoleWrites = "GRANT UPDATE ON " + versionTable + " TO " + runtimeRole
+
 // sqlHoldVersionTableWhole is the lock that keeps even a read of the
 // version table off: ALTER TABLE's, or an explicit LOCK TABLE.
 const sqlHoldVersionTableWhole = "LOCK TABLE ONLY " + versionTable + " IN ACCESS EXCLUSIVE MODE"
@@ -107,15 +111,33 @@ func TestAVersionTableHeldAgainstReadsIsRefusedNotWaitedOn(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		behind bool
-	}{{name: "at the last version"}, {name: "a step behind", behind: true}} {
+		opts   Options
+		// write is a statement run before the lock is taken.
+		write string
+	}{
+		{name: "at the last version"},
+		{name: "a step behind", behind: true},
+		// A runtime role keeping a write on the table makes the version
+		// unreadable before the migration lock, so the run reaches the
+		// statements taking that write back with the table held.
+		{name: "taking back the runtime roles' writes", opts: Options{RuntimeRoles: []string{runtimeRole}}, write: sqlRuntimeRoleWrites},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := freshConn(t)
 			ctx := t.Context()
-			if err := Run(ctx, conn, Options{}); err != nil {
+			if tc.opts.RuntimeRoles != nil {
+				withRuntimeRole(t, conn)
+			}
+			if err := Run(ctx, conn, tc.opts); err != nil {
 				t.Fatal(err)
 			}
 			if tc.behind {
 				if _, err := conn.Exec(ctx, sqlStepBehind); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.write != "" {
+				if _, err := conn.Exec(ctx, tc.write); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -137,7 +159,7 @@ func TestAVersionTableHeldAgainstReadsIsRefusedNotWaitedOn(t *testing.T) {
 			}
 			runCtx, cancel := context.WithTimeout(ctx, busyBudget)
 			defer cancel()
-			err = Run(runCtx, conn, Options{})
+			err = Run(runCtx, conn, tc.opts)
 			if !errors.Is(err, errVersionBusy) {
 				t.Errorf("Run = %v, want errVersionBusy", err)
 			} else if !strings.Contains(err.Error(), remedyBufferPin) {
@@ -146,13 +168,22 @@ func TestAVersionTableHeldAgainstReadsIsRefusedNotWaitedOn(t *testing.T) {
 			if err := tx.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
+			var free bool
+			if err := holder.QueryRow(ctx, sqlTryLock, migrationLock).Scan(&free); err != nil {
+				t.Fatal(err)
+			}
+			if !free {
+				t.Error("Run refused as busy kept the migration lock")
+			} else if _, err := holder.Exec(ctx, sqlUnlock, migrationLock); err != nil {
+				t.Fatal(err)
+			}
 			if err := conn.QueryRow(ctx, sqlLockTimeout).Scan(&after); err != nil {
 				t.Fatal(err)
 			}
 			if after != before {
 				t.Errorf("lock_timeout after Run = %q, want the session's %q", after, before)
 			}
-			if err := Run(ctx, conn, Options{}); err != nil {
+			if err := Run(ctx, conn, tc.opts); err != nil {
 				t.Errorf("Run once the lock is let go = %v", err)
 			}
 		})
