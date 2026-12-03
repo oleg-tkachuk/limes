@@ -190,6 +190,11 @@ const SQLVersionTableGrantees = `SELECT (SELECT ` + VersionTableGrantees + ` FRO
 // version table names after NotOwnerRemedy.
 const GranteesNamed = "the roles holding more than SELECT on it: "
 
+// MaintainRole is the predefined role whose members may VACUUM, ANALYZE,
+// CLUSTER, REINDEX and LOCK every relation, a store table included, with no
+// grant on it (PostgreSQL 17 and later).
+const MaintainRole = "pg_maintain"
+
 // Grantees is what a refusal of the version table appends to
 // NotOwnerRemedy for names, VersionTableGrantees read: nothing when it is
 // nil.
