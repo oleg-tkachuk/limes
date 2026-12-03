@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -125,37 +126,64 @@ func TestTxFromRefusesACallFromInsideACall(t *testing.T) {
 	}
 }
 
+// besideLockKey is the advisory lock the test holds, and the call it
+// refuses a second one beside waits on until the test lets it go.
+const besideLockKey = "7110"
+
+const (
+	sqlHoldBeside    = `SELECT pg_advisory_lock(` + besideLockKey + `)`
+	sqlReleaseBeside = `SELECT pg_advisory_unlock(` + besideLockKey + `)`
+	sqlWaitBeside    = `SELECT pg_advisory_xact_lock(` + besideLockKey + `)`
+)
+
 // A call on the transaction while another runs on it, from another
 // goroutine, is refused with ErrChargeTransaction rather than waited for, as
 // pgx refuses a busy connection; the call that runs is not disturbed.
 func TestTxFromRefusesACallBesideAnother(t *testing.T) {
 	f := newTenantFixture(t)
 	ctx := WithTenant(t.Context(), f.mine)
-	var beside, slow error
+	// The first call waits on a lock the test holds, so it runs until the
+	// test lets it go, however slowly the goroutines are scheduled.
+	holder, err := owner.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, sqlHoldBeside); err != nil {
+		holder.Release()
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() {
+		if _, err := holder.Exec(context.WithoutCancel(ctx), sqlReleaseBeside); err != nil {
+			t.Error(err)
+		}
+	})
+	defer holder.Release()
+	defer release()
+	var beside, held error
 	onCharged := func(ctx context.Context, _ meter.Charged) error {
 		tx, _ := TxFrom(ctx)
 		started, done := make(chan struct{}), make(chan struct{})
 		go func() {
 			defer close(done)
 			close(started)
-			_, slow = tx.Exec(ctx, slowStatement)
+			_, held = tx.Exec(ctx, sqlWaitBeside)
 		}()
 		<-started
-		// Until the slow statement holds the transaction, a call may still
-		// run: it is retried until one is refused or the slow one ends.
+		// Until the first call holds the transaction, a call may still run:
+		// it is retried until one is refused.
 		for {
-			_, beside = tx.Exec(ctx, sqlOne)
-			if beside != nil {
+			if _, beside = tx.Exec(ctx, sqlOne); beside != nil {
 				break
 			}
 			select {
 			case <-done:
-				t.Fatal("no call was made while the slow statement ran")
+				t.Fatalf("the first call ended before one beside it was refused: %v", held)
 			default:
 			}
 		}
+		release()
 		<-done
-		return slow
+		return held
 	}
 	if _, err := f.usage.Charge(ctx, meter.ChargeRequest{Subject: meterSubject(f.child.ID, f.mine), Amount: 1}, onCharged); err != nil {
 		t.Fatalf("a charge whose onCharged called beside a call, or the call it ran: %v", err)
