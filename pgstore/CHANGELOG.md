@@ -2,6 +2,16 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.13](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.12...pgstore%2Fv0.85.13) (2026-12-03)
+
+### Bug Fixes
+
+* **pgstore:** refuse in CheckSchema a runtime role that can lock any store table ([5f24210](https://github.com/oleg-tkachuk/limes/commit/5f2421065d643a64001997888076f4571a9f2773))
+
+### Dependencies
+
+* require limes v0.187.2
+
 ## [0.85.12](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.11...pgstore%2Fv0.85.12) (2026-12-02)
 
 ### Bug Fixes
