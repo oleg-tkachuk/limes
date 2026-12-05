@@ -428,7 +428,8 @@ func takeLock(ctx context.Context, conn *pgx.Conn) error {
 // application — any role that can connect can take the key, and one that
 // keeps it holds every run off — or a prepared transaction, by its global
 // ID, owner and when it was prepared, which holds it with no session until
-// it is committed or rolled back. Each name is quoted in Go, so no control
+// it is committed or rolled back, named first; past lockHoldersNamed, it
+// says how many more there are. Each name is quoted in Go, so no control
 // character a role or a transaction ID carries reaches the error as it is.
 // A failure to look them up leaves err as it is.
 func lockHolders(ctx context.Context, conn *pgx.Conn, err error) error {
@@ -449,6 +450,9 @@ func lockHolders(ctx context.Context, conn *pgx.Conn, err error) error {
 		prepared = prepared || h.GID.Valid
 	}
 	msg := fmt.Errorf("%w; held by %s", err, strings.Join(names, ", "))
+	if more := holders[0].Total - int64(len(holders)); more > 0 {
+		msg = fmt.Errorf("%w, and %d more", msg, more)
+	}
 	if prepared {
 		return fmt.Errorf("%w; %s", msg, preparedHolderRemedy)
 	}
@@ -470,6 +474,9 @@ type holderRow struct {
 	GID         pgtype.Text
 	Owner       pgtype.Text
 	Prepared    pgtype.Timestamptz
+	// Total is how many hold the lock, those past lockHoldersNamed
+	// included.
+	Total int64
 }
 
 // String names h as a run's error does, each name quoted.
@@ -500,8 +507,12 @@ const (
 // database's: a session's backend, the role it connected as and its
 // application, or, for a lock with no backend, the prepared transaction
 // holding it, found through the lock on its own transaction ID, which it
-// shares a virtual transaction with.
-const sqlLockHolders = `SELECT l.pid, a.usename::pg_catalog.text, a.application_name, p.gid, p.owner::pg_catalog.text, p.prepared
+// shares a virtual transaction with; and how many hold it in all. A prepared
+// transaction comes first: no session view shows it, and the sessions
+// sharing the key, which any role that can connect may open, must not push
+// it past the limit.
+const sqlLockHolders = `SELECT l.pid, a.usename::pg_catalog.text, a.application_name, p.gid, p.owner::pg_catalog.text, p.prepared,
+       pg_catalog.count(*) OVER ()
   FROM pg_catalog.pg_locks l
   LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid OPERATOR(pg_catalog.=) l.pid
   LEFT JOIN pg_catalog.pg_locks x ON l.pid IS NULL AND x.pid IS NULL
@@ -513,7 +524,7 @@ const sqlLockHolders = `SELECT l.pid, a.usename::pg_catalog.text, a.application_
      WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database())
    AND l.objsubid OPERATOR(pg_catalog.=) ` + advisoryInt8Key + `
    AND ((l.classid::pg_catalog.int8 OPERATOR(pg_catalog.<<) ` + advisoryKeyShift + `) OPERATOR(pg_catalog.|) l.objid::pg_catalog.int8) OPERATOR(pg_catalog.=) $1::pg_catalog.int8
- ORDER BY l.pid NULLS LAST, p.gid LIMIT ` + lockHoldersNamed
+ ORDER BY l.pid NULLS FIRST, p.gid LIMIT ` + lockHoldersNamed
 
 // schemaVersion is the schema's version, and whether there is one to read
 // before the lock (sqlVersionReadable). The errors it returns are
