@@ -68,7 +68,12 @@ BEGIN
       HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, SET LOGGED, REPLICA IDENTITY DEFAULT, NOT OF if it is a typed table, ALTER COLUMN version DROP IDENTITY if it is an identity column, drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and each role named, CASCADE for one that granted it onward, then grant the runtime roles SELECT again), and take back from each role named a membership of pg_write_all_data (REVOKE pg_write_all_data FROM the role, or from the role it is a member through), which writes every table' OPERATOR(pg_catalog.||) COALESCE('; the roles holding more than SELECT on it: ' OPERATOR(pg_catalog.||)
         (SELECT (SELECT pg_catalog.string_agg(e.name, ', ' ORDER BY e.name) FROM (
   SELECT (SELECT pg_catalog.string_agg(
-      CASE WHEN s.c OPERATOR(pg_catalog.<=) 31
+      CASE WHEN s.c IS NULL
+        THEN pg_catalog.regexp_replace(
+          pg_catalog.encode(pg_catalog.convert_to(s.ch, pg_catalog.getdatabaseencoding()), 'hex'),
+          '(..)', pg_catalog.chr(92) OPERATOR(pg_catalog.||) pg_catalog.chr(92)
+            OPERATOR(pg_catalog.||) 'x' OPERATOR(pg_catalog.||) pg_catalog.chr(92) OPERATOR(pg_catalog.||) '1', 'g')
+        WHEN s.c OPERATOR(pg_catalog.<=) 31
              OR (s.c OPERATOR(pg_catalog.>=) 127 AND s.c OPERATOR(pg_catalog.<=) 159)
              OR s.c OPERATOR(pg_catalog.=) 92
              OR (s.c OPERATOR(pg_catalog.>=) 8206 AND s.c OPERATOR(pg_catalog.<=) 8207)
@@ -81,7 +86,14 @@ BEGIN
           ELSE pg_catalog.chr(92) OPERATOR(pg_catalog.||) 'u' OPERATOR(pg_catalog.||)
             pg_catalog.lpad(pg_catalog.to_hex(s.c), 4, '0') END
         ELSE s.ch END, '' ORDER BY s.i)
-    FROM (SELECT n.i, pg_catalog.substr(g.name, n.i, 1) AS ch, pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1)) AS c
+    FROM (SELECT n.i, pg_catalog.substr(g.name, n.i, 1) AS ch,
+            CASE WHEN pg_catalog.getdatabaseencoding() OPERATOR(pg_catalog.=) 'UTF8'
+                   OR (pg_catalog.getdatabaseencoding() OPERATOR(pg_catalog.<>) 'SQL_ASCII'
+                     AND pg_catalog.pg_encoding_max_length(pg_catalog.pg_char_to_encoding(pg_catalog.getdatabaseencoding())) OPERATOR(pg_catalog.=) 1)
+                 THEN pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1))
+                 WHEN pg_catalog.octet_length(pg_catalog.substr(g.name, n.i, 1)) OPERATOR(pg_catalog.=) 1
+                 THEN CASE WHEN pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1)) OPERATOR(pg_catalog.<=) 127
+                   THEN pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1)) END END AS c
             FROM pg_catalog.generate_series(1, pg_catalog.length(g.name)) AS n (i)) s) AS name FROM (SELECT DISTINCT d.name FROM (
     SELECT CASE WHEN p.grantee OPERATOR(pg_catalog.=) 0::pg_catalog.oid THEN 'PUBLIC'
       ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.grantee)) END AS name
@@ -170,7 +182,12 @@ BEGIN
       HINT = 'migrate as the owning role (SET ROLE), or give the schema and every object in it to the role migrating (REASSIGN OWNED BY, or ALTER ... OWNER TO on each); then on the version table DISABLE ROW LEVEL SECURITY, SET LOGGED, REPLICA IDENTITY DEFAULT, NOT OF if it is a typed table, ALTER COLUMN version DROP IDENTITY if it is an identity column, drop every policy, trigger, rule, constraint, default, column, index, statistics object and child table Setup did not make, drop the foreign keys of other tables that reference it (DROP CONSTRAINT on its primary key CASCADE, then ADD PRIMARY KEY (version) again), and revoke what other roles hold on it (REVOKE ALL ... FROM PUBLIC and each role named, CASCADE for one that granted it onward, then grant the runtime roles SELECT again), and take back from each role named a membership of pg_write_all_data (REVOKE pg_write_all_data FROM the role, or from the role it is a member through), which writes every table' OPERATOR(pg_catalog.||) COALESCE('; the roles holding more than SELECT on it: ' OPERATOR(pg_catalog.||)
         (SELECT (SELECT pg_catalog.string_agg(e.name, ', ' ORDER BY e.name) FROM (
   SELECT (SELECT pg_catalog.string_agg(
-      CASE WHEN s.c OPERATOR(pg_catalog.<=) 31
+      CASE WHEN s.c IS NULL
+        THEN pg_catalog.regexp_replace(
+          pg_catalog.encode(pg_catalog.convert_to(s.ch, pg_catalog.getdatabaseencoding()), 'hex'),
+          '(..)', pg_catalog.chr(92) OPERATOR(pg_catalog.||) pg_catalog.chr(92)
+            OPERATOR(pg_catalog.||) 'x' OPERATOR(pg_catalog.||) pg_catalog.chr(92) OPERATOR(pg_catalog.||) '1', 'g')
+        WHEN s.c OPERATOR(pg_catalog.<=) 31
              OR (s.c OPERATOR(pg_catalog.>=) 127 AND s.c OPERATOR(pg_catalog.<=) 159)
              OR s.c OPERATOR(pg_catalog.=) 92
              OR (s.c OPERATOR(pg_catalog.>=) 8206 AND s.c OPERATOR(pg_catalog.<=) 8207)
@@ -183,7 +200,14 @@ BEGIN
           ELSE pg_catalog.chr(92) OPERATOR(pg_catalog.||) 'u' OPERATOR(pg_catalog.||)
             pg_catalog.lpad(pg_catalog.to_hex(s.c), 4, '0') END
         ELSE s.ch END, '' ORDER BY s.i)
-    FROM (SELECT n.i, pg_catalog.substr(g.name, n.i, 1) AS ch, pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1)) AS c
+    FROM (SELECT n.i, pg_catalog.substr(g.name, n.i, 1) AS ch,
+            CASE WHEN pg_catalog.getdatabaseencoding() OPERATOR(pg_catalog.=) 'UTF8'
+                   OR (pg_catalog.getdatabaseencoding() OPERATOR(pg_catalog.<>) 'SQL_ASCII'
+                     AND pg_catalog.pg_encoding_max_length(pg_catalog.pg_char_to_encoding(pg_catalog.getdatabaseencoding())) OPERATOR(pg_catalog.=) 1)
+                 THEN pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1))
+                 WHEN pg_catalog.octet_length(pg_catalog.substr(g.name, n.i, 1)) OPERATOR(pg_catalog.=) 1
+                 THEN CASE WHEN pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1)) OPERATOR(pg_catalog.<=) 127
+                   THEN pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1)) END END AS c
             FROM pg_catalog.generate_series(1, pg_catalog.length(g.name)) AS n (i)) s) AS name FROM (SELECT DISTINCT d.name FROM (
     SELECT CASE WHEN p.grantee OPERATOR(pg_catalog.=) 0::pg_catalog.oid THEN 'PUBLIC'
       ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.grantee)) END AS name

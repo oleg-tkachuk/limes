@@ -3,8 +3,10 @@ package migrate
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -200,6 +202,112 @@ var controlGrantees = []struct{ name, escaped string }{
 	{"limes\ngrantee\x1b[31m", `"limes\x0agrantee\x1b[31m"`},
 	{"limes\\x0agrantee\x1b[31m", `"limes\x5cx0agrantee\x1b[31m"`},
 	{"limes\u202egrantee", `"limes\u202egrantee"`},
+}
+
+// encodedDatabase is a database of its own a case creates in an encoding
+// other than UTF8, which a client in clientEncoding reaches. wideGrantee is
+// a role whose name has a character past ASCII, whose UTF-8 holds a byte
+// that is a C1 control on its own, bidiGrantee one whose name has a
+// right-to-left override, and escapeGrantee one whose name has an ASCII
+// control character.
+const (
+	encodedDatabase = "limes_encoded"
+	clientEncoding  = "UTF8"
+	wideGrantee     = "limes_角"
+	bidiGrantee     = "limes\u202egrantee"
+	escapeGrantee   = "limes\x1bgrantee"
+)
+
+// encodedConn is a connection, as the owner, in clientEncoding, to
+// encodedDatabase made anew in encoding, dropped when the test ends.
+func encodedConn(t *testing.T, encoding string) *pgx.Conn {
+	t.Helper()
+	ctx := t.Context()
+	db := pgx.Identifier{encodedDatabase}.Sanitize()
+	for _, stmt := range []string{
+		"DROP DATABASE IF EXISTS " + db,
+		"CREATE DATABASE " + db + " ENCODING '" + encoding + "' TEMPLATE template0 LC_COLLATE 'C' LC_CTYPE 'C'",
+	} {
+		if _, err := owner.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	cfg, err := pgx.ParseConfig(ownerDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Database = encodedDatabase
+	cfg.RuntimeParams["client_encoding"] = clientEncoding
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = conn.Close(context.Background())
+		_, _ = owner.Exec(context.Background(), "DROP DATABASE IF EXISTS "+db)
+	})
+	return conn
+}
+
+// A refusal of the version table in a database of a multibyte encoding
+// other than UTF8, or of none (SQL_ASCII), keeps ErrSchemaOwner and the
+// guard's SQLSTATE rather than failing on the escape, and names each
+// grantee in ASCII alone: a character past ASCII as its bytes in the
+// database's encoding, an ASCII control character as anywhere else.
+func TestARefusalNamesItsGranteesOutsideUTF8(t *testing.T) {
+	for _, tc := range []struct {
+		encoding string
+		grantees map[string]*regexp.Regexp
+	}{
+		{"EUC_JIS_2004", map[string]*regexp.Regexp{
+			wideGrantee:   regexp.MustCompile(`"limes_(\\x[0-9a-f]{2}){2}"`),
+			escapeGrantee: regexp.MustCompile(regexp.QuoteMeta(`"limes\x1bgrantee"`)),
+		}},
+		{"SQL_ASCII", map[string]*regexp.Regexp{
+			wideGrantee:   regexp.MustCompile(regexp.QuoteMeta(`"limes_\xe8\xa7\x92"`)),
+			bidiGrantee:   regexp.MustCompile(regexp.QuoteMeta(`"limes\xe2\x80\xaegrantee"`)),
+			escapeGrantee: regexp.MustCompile(regexp.QuoteMeta(`"limes\x1bgrantee"`)),
+		}},
+	} {
+		t.Run(tc.encoding, func(t *testing.T) {
+			conn := encodedConn(t, tc.encoding)
+			ctx := t.Context()
+			if err := Run(ctx, conn, Options{}); err != nil {
+				t.Fatal(err)
+			}
+			for name := range tc.grantees {
+				role := pgx.Identifier{name}.Sanitize()
+				t.Cleanup(func() {
+					_, _ = conn.Exec(context.Background(), "DROP OWNED BY "+role)
+					_, _ = owner.Exec(context.Background(), "DROP ROLE IF EXISTS "+role)
+				})
+				for _, stmt := range []string{"CREATE ROLE " + role, "GRANT INSERT ON " + versionTable + " TO " + role} {
+					if _, err := conn.Exec(ctx, stmt); err != nil {
+						t.Fatalf("%s: %v", stmt, err)
+					}
+				}
+			}
+			err := Run(ctx, conn, Options{})
+			if !errors.Is(err, ErrSchemaOwner) {
+				t.Fatalf("Run beside writes granted to the roles = %v, want ErrSchemaOwner", err)
+			}
+			_, setupErr := conn.Exec(ctx, ddl.Setup())
+			var pgErr *pgconn.PgError
+			if !errors.As(setupErr, &pgErr) || pgErr.Code != pgschema.SQLStateNotOwner {
+				t.Fatalf("Setup beside writes granted to the roles = %v, want SQLSTATE %s", setupErr, pgschema.SQLStateNotOwner)
+			}
+			for name, msg := range map[string]string{"Run": err.Error(), "Setup's hint": pgErr.Hint} {
+				if i := strings.IndexFunc(msg, func(r rune) bool { return r > unicode.MaxASCII || r < ' ' }); i >= 0 {
+					t.Errorf("%s = %q, carries %q, past ASCII or a control character, as it is", name, msg, msg[i:])
+				}
+				for grantee, want := range tc.grantees {
+					if !want.MatchString(msg) {
+						t.Errorf("%s = %q, want %q named as %s", name, msg, grantee, want)
+					}
+				}
+			}
+		})
+	}
 }
 
 // A refusal of the version table names a grantee whose name carries a

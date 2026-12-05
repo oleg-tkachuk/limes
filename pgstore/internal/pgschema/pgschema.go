@@ -266,13 +266,38 @@ const (
 	wideHexWidth     = "4"
 )
 
+// encodingUTF8 and encodingSQLASCII are getdatabaseencoding() of a
+// database in UTF8, and of one that declares no encoding, whose characters
+// are bytes; asciiLast is the last code point of ASCII. encodingHex is the
+// format encode() writes bytes in, two hexadecimal digits each, which
+// hexBytePattern matches one at a time.
+const (
+	encodingUTF8     = "UTF8"
+	encodingSQLASCII = "SQL_ASCII"
+	asciiLast        = "127"
+	encodingHex      = "hex"
+	hexBytePattern   = "(..)"
+)
+
 // escapedName is the grantee name g.name with each character escapedName's
 // code points name written as an escape of its code in hexadecimal, so a
 // name a role chose carries no line break, terminal escape or reordering
 // into a refusal, the guard's hint and Run's and CheckSchema's errors alike,
-// and no two names render alike. Every name is the catalog's, in full.
+// and no two names render alike. ascii() gives a character's code point only
+// in UTF8 and in a single-byte encoding: in another multibyte one it fails
+// on any character past ASCII, and in SQL_ASCII it gives a byte, whose
+// escape alone would split a character in two. There, every character past
+// ASCII is written as its bytes in the database's encoding, each \x and two
+// hexadecimal digits, so the name reaches the client in ASCII alone, and an
+// ASCII character is escaped as anywhere else. Every name is the catalog's,
+// in full.
 const escapedName = `(SELECT pg_catalog.string_agg(
-      CASE WHEN s.c OPERATOR(pg_catalog.<=) ` + controlC0Last + `
+      CASE WHEN s.c IS NULL
+        THEN pg_catalog.regexp_replace(
+          pg_catalog.encode(pg_catalog.convert_to(s.ch, pg_catalog.getdatabaseencoding()), '` + encodingHex + `'),
+          '` + hexBytePattern + `', pg_catalog.chr(` + backslashCode + `) OPERATOR(pg_catalog.||) pg_catalog.chr(` + backslashCode + `)
+            OPERATOR(pg_catalog.||) 'x' OPERATOR(pg_catalog.||) pg_catalog.chr(` + backslashCode + `) OPERATOR(pg_catalog.||) '1', 'g')
+        WHEN s.c OPERATOR(pg_catalog.<=) ` + controlC0Last + `
              OR (s.c OPERATOR(pg_catalog.>=) ` + controlDelete + ` AND s.c OPERATOR(pg_catalog.<=) ` + controlC1Last + `)
              OR s.c OPERATOR(pg_catalog.=) ` + backslashCode + `
              OR (s.c OPERATOR(pg_catalog.>=) ` + formatMarksFirst + ` AND s.c OPERATOR(pg_catalog.<=) ` + formatMarksLast + `)
@@ -285,7 +310,14 @@ const escapedName = `(SELECT pg_catalog.string_agg(
           ELSE pg_catalog.chr(` + backslashCode + `) OPERATOR(pg_catalog.||) 'u' OPERATOR(pg_catalog.||)
             pg_catalog.lpad(pg_catalog.to_hex(s.c), ` + wideHexWidth + `, '0') END
         ELSE s.ch END, '' ORDER BY s.i)
-    FROM (SELECT n.i, pg_catalog.substr(g.name, n.i, 1) AS ch, pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1)) AS c
+    FROM (SELECT n.i, pg_catalog.substr(g.name, n.i, 1) AS ch,
+            CASE WHEN pg_catalog.getdatabaseencoding() OPERATOR(pg_catalog.=) '` + encodingUTF8 + `'
+                   OR (pg_catalog.getdatabaseencoding() OPERATOR(pg_catalog.<>) '` + encodingSQLASCII + `'
+                     AND pg_catalog.pg_encoding_max_length(pg_catalog.pg_char_to_encoding(pg_catalog.getdatabaseencoding())) OPERATOR(pg_catalog.=) 1)
+                 THEN pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1))
+                 WHEN pg_catalog.octet_length(pg_catalog.substr(g.name, n.i, 1)) OPERATOR(pg_catalog.=) 1
+                 THEN CASE WHEN pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1)) OPERATOR(pg_catalog.<=) ` + asciiLast + `
+                   THEN pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1)) END END AS c
             FROM pg_catalog.generate_series(1, pg_catalog.length(g.name)) AS n (i)) s)`
 
 // SQLVersionTableGrantees is VersionTableGrantees of the table named $1,
