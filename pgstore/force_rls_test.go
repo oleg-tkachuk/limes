@@ -155,28 +155,48 @@ const (
 	databaseOwnerRole = "limes_database_owner"
 	maintainMember    = "limes_maintain_member"
 	// writesAllMember is a member of pgschema.WriteAllDataRole that reads
-	// the version through writesAllGroup, granted it, so the version
-	// table's own check, which looks at the roles granted it, passes it.
+	// the version through writesAllGroup, granted it, or through PUBLIC,
+	// which the version table's own check does not count.
 	writesAllMember = "limes_writes_all_member"
 	writesAllGroup  = "limes_writes_all_group"
 )
 
+// revokeWritesAllMember and joinWritesAll are what a case runs to leave
+// writesAllMember no grant of its own on the version table and to make it a
+// member of pgschema.WriteAllDataRole.
+const (
+	revokeWritesAllMember = "REVOKE SELECT ON " + versionTable + " FROM " + writesAllMember
+	joinWritesAll         = "GRANT " + pgschema.WriteAllDataRole + " TO " + writesAllMember
+)
+
 // A store served by a member of pg_write_all_data, which may write the
-// version table with no grant on it, is refused even where the role reads
-// it through a group the version table's check sees no membership of.
-func TestCheckSchemaRefusesARoleThatWritesEveryTable(t *testing.T) {
+// version table with no grant on it, that reads the version through a group
+// granted it is not as migrate.Run leaves it, on every pool: the version
+// table's check names the member.
+func TestCheckSchemaRefusesARoleThatWritesEveryTableThroughAGroup(t *testing.T) {
 	ctx := t.Context()
-	group, member := pgx.Identifier{writesAllGroup}.Sanitize(), pgx.Identifier{writesAllMember}.Sanitize()
+	group := pgx.Identifier{writesAllGroup}.Sanitize()
 	t.Cleanup(func() { _, _ = owner.Exec(context.Background(), "DROP OWNED BY "+group+"; DROP ROLE IF EXISTS "+group) })
 	for _, stmt := range []string{"DROP ROLE IF EXISTS " + group, "CREATE ROLE " + group, "GRANT SELECT ON " + versionTable + " TO " + group} {
 		if _, err := owner.Exec(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-	db := loginRole(t, writesAllMember, "",
-		"REVOKE SELECT ON "+versionTable+" FROM "+member,
-		"GRANT "+group+" TO "+member,
-		"GRANT "+pgschema.WriteAllDataRole+" TO "+member)
+	db := loginRole(t, writesAllMember, "", revokeWritesAllMember, "GRANT "+group+" TO "+writesAllMember, joinWritesAll)
+	for name, pool := range map[string]DB{"as the member": db, "as the runtime role": app} {
+		if err := CheckSchema(ctx, pool); !errors.Is(err, ErrSchemaRefused) || !strings.Contains(err.Error(), writesAllMember) {
+			t.Errorf("CheckSchema %s = %v, want ErrSchemaRefused naming %s", name, err, writesAllMember)
+		}
+	}
+}
+
+// A store served by a member of pg_write_all_data that reads the version
+// only through PUBLIC, which the version table's check leaves out, is
+// refused as served by that role.
+func TestCheckSchemaRefusesARoleThatWritesEveryTableReadingThroughPublic(t *testing.T) {
+	ctx := t.Context()
+	t.Cleanup(func() { _, _ = owner.Exec(context.Background(), "REVOKE SELECT ON "+versionTable+" FROM PUBLIC") })
+	db := loginRole(t, writesAllMember, "", revokeWritesAllMember, "GRANT SELECT ON "+versionTable+" TO PUBLIC", joinWritesAll)
 	if err := CheckSchema(ctx, db); !errors.Is(err, ErrRuntimeRole) || !strings.Contains(err.Error(), pgschema.WriteAllDataRole) {
 		t.Errorf("CheckSchema as a member of %s = %v, want ErrRuntimeRole naming it", pgschema.WriteAllDataRole, err)
 	}

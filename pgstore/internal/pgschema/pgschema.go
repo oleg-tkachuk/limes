@@ -40,9 +40,16 @@ const SQLStateVersionType = "LM002"
 
 // VersionTypeMessage and VersionTypeRemedy are what a refusal of a version
 // column of a type other than the catalog's int4, or a domain over it, says.
+// Converting the column without USING, or through a cast in USING, runs
+// the cast from its type, which that type's owner writes and may replace at
+// any time: the remedy reads the version with no cast — the type's output
+// prints it — and converts with VersionTypeConvert and that number written
+// as a literal, which runs none of the type's code.
 const (
 	VersionTypeMessage = "is of a type other than pg_catalog.int4"
-	VersionTypeRemedy  = "as its owner, ALTER TABLE " + VersionTable + " ALTER COLUMN " + VersionColumn + " TYPE pg_catalog.int4, then migrate again"
+	VersionTypeConvert = "ALTER TABLE " + VersionTable + " ALTER COLUMN " + VersionColumn + " TYPE pg_catalog.int4 USING "
+	VersionTypeRemedy  = "as its owner, read the version with SELECT " + VersionColumn + " FROM ONLY " + VersionTable +
+		", with no cast, then " + VersionTypeConvert + "that number written as a literal, which runs no cast of the column's type, then migrate again"
 )
 
 // TyptypeDomain is pg_type.typtype of a domain.
@@ -181,19 +188,27 @@ const WriteAllDataRole = "pg_write_all_data"
 
 // writeAllDataMembers is, for the version table as pg_class c, the roles
 // pg_roles w holding a privilege on it, at the table's level or a
-// column's — the runtime roles, which read it — other than its owner, a
-// superuser and WriteAllDataRole itself, that are members of
-// WriteAllDataRole: each may write the version as a grant on the table
-// would let it. A member holding no privilege on the table, such as a
-// managed service's administrative role, is not one: it is no role the
-// store is served as, and its operator may not revoke the membership. It
-// is no row where there is no such role.
+// column's, as a grantee or through the privileges of one it inherits
+// from — the runtime roles, which read it, and the login roles serving as
+// a runtime group role — other than its owner, a superuser and
+// WriteAllDataRole itself, that are members of WriteAllDataRole: each may
+// write the version as a grant on the table would let it. A privilege given
+// to PUBLIC makes no role one, and neither does a membership that only
+// administers a grantee (ADMIN OPTION alone, which a CREATEROLE role holds
+// on the roles it creates), which carries none of its privileges. A member
+// holding no privilege on the table, such as a managed service's
+// administrative role, is not one: it is no role the store is served as,
+// and its operator may not revoke the membership. It is no row where there
+// is no such role.
 const writeAllDataMembers = `pg_catalog.pg_roles w
      WHERE w.oid OPERATOR(pg_catalog.<>) c.relowner AND NOT w.rolsuper
        AND w.oid OPERATOR(pg_catalog.<>) pg_catalog.to_regrole('` + WriteAllDataRole + `')::pg_catalog.oid
-       AND (EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) wx WHERE wx.grantee OPERATOR(pg_catalog.=) w.oid)
-         OR EXISTS (SELECT FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
-              WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid AND wy.grantee OPERATOR(pg_catalog.=) w.oid))
+       AND EXISTS (SELECT FROM (SELECT wx.grantee FROM pg_catalog.aclexplode(c.relacl) wx
+              UNION SELECT wy.grantee FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
+               WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid) wg
+            WHERE wg.grantee OPERATOR(pg_catalog.<>) ` + ACLPublicGrantee + `::pg_catalog.oid
+              AND wg.grantee OPERATOR(pg_catalog.<>) c.relowner
+              AND pg_catalog.pg_has_role(w.oid, wg.grantee, 'USAGE'))
        AND pg_catalog.pg_has_role(w.oid, pg_catalog.to_regrole('` + WriteAllDataRole + `')::pg_catalog.oid, 'MEMBER')`
 
 // ACLPublicGrantee is aclexplode's grantee of a privilege given to PUBLIC,
@@ -251,13 +266,38 @@ const (
 	wideHexWidth     = "4"
 )
 
+// encodingUTF8 and encodingSQLASCII are getdatabaseencoding() of a
+// database in UTF8, and of one that declares no encoding, whose characters
+// are bytes; asciiLast is the last code point of ASCII. encodingHex is the
+// format encode() writes bytes in, two hexadecimal digits each, which
+// hexBytePattern matches one at a time.
+const (
+	encodingUTF8     = "UTF8"
+	encodingSQLASCII = "SQL_ASCII"
+	asciiLast        = "127"
+	encodingHex      = "hex"
+	hexBytePattern   = "(..)"
+)
+
 // escapedName is the grantee name g.name with each character escapedName's
 // code points name written as an escape of its code in hexadecimal, so a
 // name a role chose carries no line break, terminal escape or reordering
 // into a refusal, the guard's hint and Run's and CheckSchema's errors alike,
-// and no two names render alike. Every name is the catalog's, in full.
+// and no two names render alike. ascii() gives a character's code point only
+// in UTF8 and in a single-byte encoding: in another multibyte one it fails
+// on any character past ASCII, and in SQL_ASCII it gives a byte, whose
+// escape alone would split a character in two. There, every character past
+// ASCII is written as its bytes in the database's encoding, each \x and two
+// hexadecimal digits, so the name reaches the client in ASCII alone, and an
+// ASCII character is escaped as anywhere else. Every name is the catalog's,
+// in full.
 const escapedName = `(SELECT pg_catalog.string_agg(
-      CASE WHEN s.c OPERATOR(pg_catalog.<=) ` + controlC0Last + `
+      CASE WHEN s.c IS NULL
+        THEN pg_catalog.regexp_replace(
+          pg_catalog.encode(pg_catalog.convert_to(s.ch, pg_catalog.getdatabaseencoding()), '` + encodingHex + `'),
+          '` + hexBytePattern + `', pg_catalog.chr(` + backslashCode + `) OPERATOR(pg_catalog.||) pg_catalog.chr(` + backslashCode + `)
+            OPERATOR(pg_catalog.||) 'x' OPERATOR(pg_catalog.||) pg_catalog.chr(` + backslashCode + `) OPERATOR(pg_catalog.||) '1', 'g')
+        WHEN s.c OPERATOR(pg_catalog.<=) ` + controlC0Last + `
              OR (s.c OPERATOR(pg_catalog.>=) ` + controlDelete + ` AND s.c OPERATOR(pg_catalog.<=) ` + controlC1Last + `)
              OR s.c OPERATOR(pg_catalog.=) ` + backslashCode + `
              OR (s.c OPERATOR(pg_catalog.>=) ` + formatMarksFirst + ` AND s.c OPERATOR(pg_catalog.<=) ` + formatMarksLast + `)
@@ -270,7 +310,14 @@ const escapedName = `(SELECT pg_catalog.string_agg(
           ELSE pg_catalog.chr(` + backslashCode + `) OPERATOR(pg_catalog.||) 'u' OPERATOR(pg_catalog.||)
             pg_catalog.lpad(pg_catalog.to_hex(s.c), ` + wideHexWidth + `, '0') END
         ELSE s.ch END, '' ORDER BY s.i)
-    FROM (SELECT n.i, pg_catalog.substr(g.name, n.i, 1) AS ch, pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1)) AS c
+    FROM (SELECT n.i, pg_catalog.substr(g.name, n.i, 1) AS ch,
+            CASE WHEN pg_catalog.getdatabaseencoding() OPERATOR(pg_catalog.=) '` + encodingUTF8 + `'
+                   OR (pg_catalog.getdatabaseencoding() OPERATOR(pg_catalog.<>) '` + encodingSQLASCII + `'
+                     AND pg_catalog.pg_encoding_max_length(pg_catalog.pg_char_to_encoding(pg_catalog.getdatabaseencoding())) OPERATOR(pg_catalog.=) 1)
+                 THEN pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1))
+                 WHEN pg_catalog.octet_length(pg_catalog.substr(g.name, n.i, 1)) OPERATOR(pg_catalog.=) 1
+                 THEN CASE WHEN pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1)) OPERATOR(pg_catalog.<=) ` + asciiLast + `
+                   THEN pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1)) END END AS c
             FROM pg_catalog.generate_series(1, pg_catalog.length(g.name)) AS n (i)) s)`
 
 // SQLVersionTableGrantees is VersionTableGrantees of the table named $1,

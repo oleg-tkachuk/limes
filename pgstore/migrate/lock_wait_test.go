@@ -235,6 +235,72 @@ func TestARunLeftWaitingNamesAPreparedHolder(t *testing.T) {
 	}
 }
 
+// sqlShareLockInXact and sqlShareLock take the migration lock in shared
+// mode, in a transaction and in a session, which many may hold at once.
+const (
+	sqlShareLockInXact = `SELECT pg_advisory_xact_lock_shared($1)`
+	sqlShareLock       = `SELECT pg_advisory_lock_shared($1)`
+)
+
+// sharingConn is another connection to conn's database, as conn's role,
+// closed after t.
+func sharingConn(t *testing.T, conn *pgx.Conn) *pgx.Conn {
+	t.Helper()
+	c, err := pgx.ConnectConfig(t.Context(), conn.Config().Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+	return c
+}
+
+// A run whose context ends while a prepared transaction shares the
+// migration lock with as many sessions as an error names still names that
+// transaction, which no session shows, and how to end it, and says how many
+// holders it leaves out.
+func TestARunLeftWaitingNamesAPreparedHolderAmongManySessions(t *testing.T) {
+	conn := freshConn(t)
+	ctx := t.Context()
+	var maxPrepared int
+	if err := conn.QueryRow(ctx, sqlMaxPrepared).Scan(&maxPrepared); err != nil {
+		t.Fatal(err)
+	}
+	if maxPrepared == 0 {
+		t.Skip("the server allows no prepared transaction")
+	}
+	named, err := strconv.Atoi(lockHoldersNamed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared := sharingConn(t, conn)
+	for _, stmt := range []string{"BEGIN", sqlShareLockInXact, sqlPrepareHolder} {
+		var args []any
+		if stmt == sqlShareLockInXact {
+			args = []any{migrationLock}
+		}
+		if _, err := prepared.Exec(ctx, stmt, args...); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	t.Cleanup(func() { _, _ = conn.Exec(context.Background(), sqlRollbackPrepared) })
+	for range named {
+		if _, err := sharingConn(t, conn).Exec(ctx, sqlShareLock, migrationLock); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runCtx, cancel := context.WithTimeout(ctx, waitBudget)
+	defer cancel()
+	err = Run(runCtx, conn, Options{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Run = %v, want its context's end", err)
+	}
+	for _, want := range []string{strconv.Quote(preparedGID), "ROLLBACK PREPARED", ", and 1 more"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Run = %v, want it to name %s", err, want)
+		}
+	}
+}
+
 // controlRole is a role whose name carries a line feed and a terminal
 // escape, which a holder's name must not carry into the error as they are.
 const (
