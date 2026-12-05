@@ -242,6 +242,18 @@ const (
 	sqlShareLock       = `SELECT pg_advisory_lock_shared($1)`
 )
 
+// sharingConn is another connection to conn's database, as conn's role,
+// closed after t.
+func sharingConn(t *testing.T, conn *pgx.Conn) *pgx.Conn {
+	t.Helper()
+	c, err := pgx.ConnectConfig(t.Context(), conn.Config().Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+	return c
+}
+
 // A run whose context ends while a prepared transaction shares the
 // migration lock with as many sessions as an error names still names that
 // transaction, which no session shows, and how to end it, and says how many
@@ -260,15 +272,7 @@ func TestARunLeftWaitingNamesAPreparedHolderAmongManySessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	connect := func() *pgx.Conn {
-		c, err := pgx.ConnectConfig(ctx, conn.Config().Copy())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = c.Close(context.Background()) })
-		return c
-	}
-	prepared := connect()
+	prepared := sharingConn(t, conn)
 	for _, stmt := range []string{"BEGIN", sqlShareLockInXact, sqlPrepareHolder} {
 		var args []any
 		if stmt == sqlShareLockInXact {
@@ -280,7 +284,7 @@ func TestARunLeftWaitingNamesAPreparedHolderAmongManySessions(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = conn.Exec(context.Background(), sqlRollbackPrepared) })
 	for range named {
-		if _, err := connect().Exec(ctx, sqlShareLock, migrationLock); err != nil {
+		if _, err := sharingConn(t, conn).Exec(ctx, sqlShareLock, migrationLock); err != nil {
 			t.Fatal(err)
 		}
 	}
