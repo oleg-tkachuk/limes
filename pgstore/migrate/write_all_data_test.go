@@ -92,6 +92,87 @@ func TestARuntimeRoleThatWritesEveryTableIsRefused(t *testing.T) {
 	}
 }
 
+// runtimeGroup is a group role Options.RuntimeRoles names, and
+// servingLogin a login serving as it; groupAdmin administers the group, as a
+// CREATEROLE role does the roles it creates, with none of its privileges.
+const (
+	runtimeGroup = "limes_runtime_group"
+	servingLogin = "limes_serving_login"
+	groupAdmin   = "limes_group_admin"
+)
+
+// newRoles creates each of roles on conn, a superuser's, and drops it, and
+// what it was granted in conn's database, after t.
+func newRoles(t *testing.T, conn *pgx.Conn, roles ...string) {
+	t.Helper()
+	for _, name := range roles {
+		role := pgx.Identifier{name}.Sanitize()
+		t.Cleanup(func() {
+			_, _ = conn.Exec(context.Background(), "DROP OWNED BY "+role)
+			_, _ = owner.Exec(context.Background(), "DROP ROLE IF EXISTS "+role)
+		})
+		for _, stmt := range []string{"DROP ROLE IF EXISTS " + role, "CREATE ROLE " + role + " NOSUPERUSER NOBYPASSRLS"} {
+			if _, err := conn.Exec(t.Context(), stmt); err != nil {
+				t.Fatalf("%s: %v", stmt, err)
+			}
+		}
+	}
+}
+
+// A login serving as a runtime group role, and a member of
+// pgschema.WriteAllDataRole, may write the version as a runtime role granted
+// that membership itself may, so the store is refused for it by Run, naming
+// it, and by Setup and a step. A role that only administers the group holds
+// none of its privileges on the table and leaves the store to migrate.
+func TestALoginServingAsARuntimeGroupThatWritesEveryTableIsRefused(t *testing.T) {
+	conn := freshConn(t)
+	ctx := t.Context()
+	newRoles(t, conn, runtimeGroup, servingLogin, groupAdmin)
+	opts := Options{RuntimeRoles: []string{runtimeGroup}}
+	for _, stmt := range []string{
+		"GRANT " + runtimeGroup + " TO " + groupAdmin + " WITH ADMIN TRUE, INHERIT FALSE, SET FALSE",
+		"GRANT " + pgschema.WriteAllDataRole + " TO " + groupAdmin,
+	} {
+		if _, err := conn.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	for range 2 {
+		if err := Run(ctx, conn, opts); err != nil {
+			t.Fatalf("Run beside a role administering %s that is a member of %s = %v", runtimeGroup, pgschema.WriteAllDataRole, err)
+		}
+	}
+	for _, stmt := range []string{"GRANT " + runtimeGroup + " TO " + servingLogin, "GRANT " + pgschema.WriteAllDataRole + " TO " + servingLogin} {
+		if _, err := conn.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	err := Run(ctx, conn, opts)
+	if !errors.Is(err, ErrSchemaOwner) || !strings.Contains(err.Error(), servingLogin) {
+		t.Fatalf("Run with a login of %s that is a member of %s = %v, want ErrSchemaOwner naming %s", runtimeGroup, pgschema.WriteAllDataRole, err, servingLogin)
+	}
+	if strings.Contains(err.Error(), groupAdmin) {
+		t.Errorf("Run = %q, names %s, which holds none of %s's privileges", err, groupAdmin, runtimeGroup)
+	}
+	steps, err := Steps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, sql := range map[string]string{"Setup": ddl.Setup(), "a step": steps[len(steps)-1].SQL()} {
+		_, err := conn.Exec(ctx, sql)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != pgschema.SQLStateNotOwner || !strings.Contains(pgErr.Hint, servingLogin) {
+			t.Errorf("%s with a login of %s that is a member of %s = %v, want SQLSTATE %s naming %s", name, runtimeGroup, pgschema.WriteAllDataRole, err, pgschema.SQLStateNotOwner, servingLogin)
+		}
+	}
+	if _, err := conn.Exec(ctx, revokeWriteAll+" FROM "+servingLogin); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(ctx, conn, opts); err != nil {
+		t.Errorf("Run after revoking %s's membership = %v", servingLogin, err)
+	}
+}
+
 // A member of pgschema.WriteAllDataRole holding no privilege on the
 // version table — a managed service's administrative role is one — is no
 // role the store is served as, and leaves the store to migrate.

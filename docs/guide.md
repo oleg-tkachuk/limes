@@ -1564,8 +1564,9 @@ stands in for the catalog's in a migration.
   foreign key referencing it, a type it is a typed table of, unlogged, a
   replica identity other than its primary key, a
   privilege other than `SELECT` another role holds on it, or a role granted
-  it — a runtime role — that is a member of `pg_write_all_data`, which
-  writes every table with no grant on it), whose code would
+  it — a runtime role, or a login serving as a runtime group role — that is
+  a member of `pg_write_all_data`, which writes every table with no grant
+  on it), whose code would
   run as the role migrating, or which would let another role change or
   remove the version. On the version table it creates, `ddl.Setup` takes
   back every privilege but `SELECT` that the migrating role's default

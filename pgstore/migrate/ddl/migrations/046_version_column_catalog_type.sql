@@ -56,9 +56,12 @@ BEGIN
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_roles w
      WHERE w.oid OPERATOR(pg_catalog.<>) c.relowner AND NOT w.rolsuper
        AND w.oid OPERATOR(pg_catalog.<>) pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid
-       AND (EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) wx WHERE wx.grantee OPERATOR(pg_catalog.=) w.oid)
-         OR EXISTS (SELECT FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
-              WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid AND wy.grantee OPERATOR(pg_catalog.=) w.oid))
+       AND EXISTS (SELECT FROM (SELECT wx.grantee FROM pg_catalog.aclexplode(c.relacl) wx
+              UNION SELECT wy.grantee FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
+               WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid) wg
+            WHERE wg.grantee OPERATOR(pg_catalog.<>) 0::pg_catalog.oid
+              AND wg.grantee OPERATOR(pg_catalog.<>) c.relowner
+              AND pg_catalog.pg_has_role(w.oid, wg.grantee, 'USAGE'))
        AND pg_catalog.pg_has_role(w.oid, pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid, 'MEMBER'))) THEN
     RAISE EXCEPTION USING ERRCODE = 'LM003',
       MESSAGE = 'limes or limes.schema_version is not owned by the role migrating, or is not as Setup made it',
@@ -92,9 +95,12 @@ BEGIN
     SELECT pg_catalog.quote_ident(w.rolname::pg_catalog.text) FROM pg_catalog.pg_roles w
      WHERE w.oid OPERATOR(pg_catalog.<>) c.relowner AND NOT w.rolsuper
        AND w.oid OPERATOR(pg_catalog.<>) pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid
-       AND (EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) wx WHERE wx.grantee OPERATOR(pg_catalog.=) w.oid)
-         OR EXISTS (SELECT FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
-              WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid AND wy.grantee OPERATOR(pg_catalog.=) w.oid))
+       AND EXISTS (SELECT FROM (SELECT wx.grantee FROM pg_catalog.aclexplode(c.relacl) wx
+              UNION SELECT wy.grantee FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
+               WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid) wg
+            WHERE wg.grantee OPERATOR(pg_catalog.<>) 0::pg_catalog.oid
+              AND wg.grantee OPERATOR(pg_catalog.<>) c.relowner
+              AND pg_catalog.pg_has_role(w.oid, wg.grantee, 'USAGE'))
        AND pg_catalog.pg_has_role(w.oid, pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid, 'MEMBER')) d) g) e) FROM pg_catalog.pg_class c
           WHERE c.oid OPERATOR(pg_catalog.=) 'limes.schema_version'::pg_catalog.regclass), '');
   END IF;
@@ -152,9 +158,12 @@ BEGIN
    AND NOT EXISTS (SELECT FROM pg_catalog.pg_roles w
      WHERE w.oid OPERATOR(pg_catalog.<>) c.relowner AND NOT w.rolsuper
        AND w.oid OPERATOR(pg_catalog.<>) pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid
-       AND (EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) wx WHERE wx.grantee OPERATOR(pg_catalog.=) w.oid)
-         OR EXISTS (SELECT FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
-              WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid AND wy.grantee OPERATOR(pg_catalog.=) w.oid))
+       AND EXISTS (SELECT FROM (SELECT wx.grantee FROM pg_catalog.aclexplode(c.relacl) wx
+              UNION SELECT wy.grantee FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
+               WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid) wg
+            WHERE wg.grantee OPERATOR(pg_catalog.<>) 0::pg_catalog.oid
+              AND wg.grantee OPERATOR(pg_catalog.<>) c.relowner
+              AND pg_catalog.pg_has_role(w.oid, wg.grantee, 'USAGE'))
        AND pg_catalog.pg_has_role(w.oid, pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid, 'MEMBER'))) THEN
     RAISE EXCEPTION USING ERRCODE = 'LM003',
       MESSAGE = 'limes or limes.schema_version is not owned by the role migrating, or is not as Setup made it',
@@ -188,9 +197,12 @@ BEGIN
     SELECT pg_catalog.quote_ident(w.rolname::pg_catalog.text) FROM pg_catalog.pg_roles w
      WHERE w.oid OPERATOR(pg_catalog.<>) c.relowner AND NOT w.rolsuper
        AND w.oid OPERATOR(pg_catalog.<>) pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid
-       AND (EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) wx WHERE wx.grantee OPERATOR(pg_catalog.=) w.oid)
-         OR EXISTS (SELECT FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
-              WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid AND wy.grantee OPERATOR(pg_catalog.=) w.oid))
+       AND EXISTS (SELECT FROM (SELECT wx.grantee FROM pg_catalog.aclexplode(c.relacl) wx
+              UNION SELECT wy.grantee FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
+               WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid) wg
+            WHERE wg.grantee OPERATOR(pg_catalog.<>) 0::pg_catalog.oid
+              AND wg.grantee OPERATOR(pg_catalog.<>) c.relowner
+              AND pg_catalog.pg_has_role(w.oid, wg.grantee, 'USAGE'))
        AND pg_catalog.pg_has_role(w.oid, pg_catalog.to_regrole('pg_write_all_data')::pg_catalog.oid, 'MEMBER')) d) g) e) FROM pg_catalog.pg_class c
           WHERE c.oid OPERATOR(pg_catalog.=) 'limes.schema_version'::pg_catalog.regclass), '');
   END IF;
