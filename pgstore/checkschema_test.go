@@ -3,6 +3,7 @@ package pgstore
 import (
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/oleg-tkachuk/limes/pgstore/internal/pgschema"
@@ -74,6 +75,64 @@ func TestCheckSchemaReadsAVersionColumnOfADomainOverInt4(t *testing.T) {
 	}
 	if v, err := ReadSchemaVersion(ctx, conn); err != nil || v.Applied != v.Expected {
 		t.Errorf("ReadSchemaVersion of a domain over int4 = %+v, %v", v, err)
+	}
+}
+
+// versionEnum is a version column type other than int4, an enum labelled
+// with the version, and versionCast the assignment cast from it to int4
+// that its owner writes, which logs each call in versionCastLog.
+const (
+	versionEnum    = "public.limes_version_enum"
+	versionCast    = "public.limes_version_cast"
+	versionCastLog = "public.limes_version_cast_log"
+)
+
+// The remedy CheckSchema gives for a version column of a type other than
+// int4 runs none of that type's code: reading the version with no cast and
+// converting it with pgschema.VersionTypeConvert and that number leaves the
+// type's own assignment cast to int4 uncalled, and the store readable.
+func TestTheVersionTypeRemedyRunsNoCastOfTheColumnsType(t *testing.T) {
+	ctx := t.Context()
+	conn := pg.FreshConn(t, freshDatabase)
+	if err := migrate.Run(ctx, conn, migrate.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		"CREATE TYPE " + versionEnum + " AS ENUM ('" + strconv.Itoa(pgschema.Version) + "')",
+		sqlVersionColumnType + versionEnum + " USING version::pg_catalog.text::" + versionEnum,
+		"CREATE TABLE " + versionCastLog + " (called pg_catalog.text)",
+		"CREATE FUNCTION " + versionCast + "(v " + versionEnum + ") RETURNS pg_catalog.int4 LANGUAGE sql AS $$ " +
+			"INSERT INTO " + versionCastLog + " VALUES (current_user); SELECT v::pg_catalog.text::pg_catalog.int4 $$",
+		"CREATE CAST (" + versionEnum + " AS pg_catalog.int4) WITH FUNCTION " + versionCast + "(" + versionEnum + ") AS ASSIGNMENT",
+	} {
+		if _, err := conn.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	_, err := ReadSchemaVersion(ctx, conn)
+	if !errors.Is(err, ErrSchemaRefused) || !strings.Contains(err.Error(), pgschema.VersionTypeConvert) {
+		t.Fatalf("ReadSchemaVersion of an enum version column = %v, want ErrSchemaRefused naming %q", err, pgschema.VersionTypeConvert)
+	}
+	var label string
+	if err := conn.QueryRow(ctx, "SELECT "+pgschema.VersionColumn+" FROM ONLY "+versionTable).Scan(&label); err != nil {
+		t.Fatal(err)
+	}
+	version, err := strconv.Atoi(label)
+	if err != nil {
+		t.Fatalf("the version reads as %q: %v", label, err)
+	}
+	if _, err := conn.Exec(ctx, pgschema.VersionTypeConvert+strconv.Itoa(version)); err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	if err := conn.QueryRow(ctx, "SELECT count(*) FROM "+versionCastLog).Scan(&calls); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Errorf("the remedy called %s %d times", versionCast, calls)
+	}
+	if v, err := ReadSchemaVersion(ctx, conn); err != nil || v.Applied != v.Expected {
+		t.Errorf("ReadSchemaVersion after the remedy = %+v, %v", v, err)
 	}
 }
 

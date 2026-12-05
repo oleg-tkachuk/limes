@@ -40,9 +40,16 @@ const SQLStateVersionType = "LM002"
 
 // VersionTypeMessage and VersionTypeRemedy are what a refusal of a version
 // column of a type other than the catalog's int4, or a domain over it, says.
+// Converting the column without USING, or through a cast in USING, runs
+// the cast from its type, which that type's owner writes and may replace at
+// any time: the remedy reads the version with no cast — the type's output
+// prints it — and converts with VersionTypeConvert and that number written
+// as a literal, which runs none of the type's code.
 const (
 	VersionTypeMessage = "is of a type other than pg_catalog.int4"
-	VersionTypeRemedy  = "as its owner, ALTER TABLE " + VersionTable + " ALTER COLUMN " + VersionColumn + " TYPE pg_catalog.int4, then migrate again"
+	VersionTypeConvert = "ALTER TABLE " + VersionTable + " ALTER COLUMN " + VersionColumn + " TYPE pg_catalog.int4 USING "
+	VersionTypeRemedy  = "as its owner, read the version with SELECT " + VersionColumn + " FROM ONLY " + VersionTable +
+		", with no cast, then " + VersionTypeConvert + "that number written as a literal, which runs no cast of the column's type, then migrate again"
 )
 
 // TyptypeDomain is pg_type.typtype of a domain.
