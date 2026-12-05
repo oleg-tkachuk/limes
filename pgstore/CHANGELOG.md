@@ -2,6 +2,15 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.16](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.15...pgstore%2Fv0.85.16) (2026-12-05)
+
+### Bug Fixes
+
+* **pgstore:** give a version type remedy that runs no cast of the column's type ([498d71f](https://github.com/oleg-tkachuk/limes/commit/498d71f400bb153e3b201c20a94a13edc6e0e033))
+* **pgstore:** name a prepared lock holder first and count the holders left out ([d767b06](https://github.com/oleg-tkachuk/limes/commit/d767b06598105c39145eb387a420162c567f8d34))
+* **pgstore:** name version table grantees in databases outside UTF8 ([3847903](https://github.com/oleg-tkachuk/limes/commit/3847903595199bb9054facb1feef0ceff6679d05))
+* **pgstore:** refuse a login serving as a runtime group that writes every table ([ce04f1a](https://github.com/oleg-tkachuk/limes/commit/ce04f1a398f3b009da9db18f1018430325719d97))
+
 ## [0.85.15](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.14...pgstore%2Fv0.85.15) (2026-12-03)
 
 ### Bug Fixes
