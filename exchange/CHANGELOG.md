@@ -2,6 +2,12 @@
 
 Every release of the exchange module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.28.4](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.3...exchange%2Fv0.28.4) (2026-12-14)
+
+### Dependencies
+
+* require limes v0.188.0
+
 ## [0.28.3](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.2...exchange%2Fv0.28.3) (2026-11-30)
 
 ### Bug Fixes

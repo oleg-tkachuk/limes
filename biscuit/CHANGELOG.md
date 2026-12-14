@@ -2,6 +2,12 @@
 
 Every release of the biscuit module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.2.1](https://github.com/oleg-tkachuk/limes/compare/biscuit%2Fv0.2.0...biscuit%2Fv0.2.1) (2026-12-14)
+
+### Dependencies
+
+* require limes v0.188.0
+
 ## [0.2.0](https://github.com/oleg-tkachuk/limes/compare/biscuit%2Fv0.1.33...biscuit%2Fv0.2.0) (2026-11-15)
 
 ### ⚠ BREAKING CHANGES
