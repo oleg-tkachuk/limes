@@ -62,6 +62,33 @@ own transaction ([Charge against the budget](#charge-against-the-budget)).
 Call `Verify` alone only where there is no operation to check, such as
 before a delegation.
 
+### Or wrap the handler
+
+`httpauth.Middleware` runs the flow above for every request to a
+`http.Handler`, and answers a refusal with `ErrorResponse` before the handler
+runs. The handler reads the capability with `httpauth.FromContext`.
+
+```go
+authorize, err := httpauth.Middleware(httpauth.Config{
+    Verifier: verifier,
+    Audience: "https://data.example.com",
+    Check: func(r *http.Request) (limes.CheckRequest, error) {
+        return limes.CheckRequest{Op: limes.OpGet, Resource: strings.TrimPrefix(r.URL.Path, "/")}, nil
+    },
+})
+mux.Handle("GET /corpus/", authorize(corpusHandler))
+// In corpusHandler: granted, _ := httpauth.FromContext(r.Context())
+```
+
+By default the URL a DPoP proof must name is the one the server saw (`https`
+over TLS, then `Host` and the path), and the client address is
+`RemoteAddr`'s. No `X-Forwarded-*` header is read, since any client can send
+one. Behind a proxy that rewrites them, set `Config.RequestURL` and
+`Config.ClientAddr` from what the proxy is trusted to say. An error `Check`
+returns is answered as `ErrorResponse` answers it, so an error that is no
+limes refusal gets a 500. Keep routes no capability could allow out of the
+middleware.
+
 Verification is local: the signature is checked against the resolved key,
 with no call to the issuer, before any claim is read. Each refusal is a
 distinct sentinel. Map it to your transport's status, or let

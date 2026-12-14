@@ -7,6 +7,7 @@ Checking a presented token and authorizing a call with it. Part of the [API refe
 | Package | |
 |---|---|
 | [`github.com/oleg-tkachuk/limes`](#limes) | 19 declarations |
+| [`github.com/oleg-tkachuk/limes/httpauth`](#httpauth) | 5 declarations |
 
 <a id="limes"></a>
 
@@ -616,3 +617,90 @@ type VerifyRequest struct {
 VerifyRequest is a token as it arrived, and what it arrived for.
 
 <sub>[verifier.go](../../verifier.go)</sub>
+
+<a id="httpauth"></a><a id="package-httpauth"></a>
+
+## Package httpauth
+
+`import "github.com/oleg-tkachuk/limes/httpauth"`
+
+Package httpauth authorizes every request to an HTTP resource server with a capability, as docs/guide.md's "Authorize every call" does by hand: it reads the Authorization and DPoP fields, has a limes.Verifier authorize the call, and answers a refusal the RFC 6750 / RFC 9449 / RFC 9457 way. The handler it wraps runs only for an authorized request, and reads the capability from the request's context (FromContext).
+
+<a id="httpauth.ClientAddr"></a>
+
+### httpauth.ClientAddr
+
+```go
+func ClientAddr(r *http.Request) netip.Addr
+```
+
+ClientAddr is r.RemoteAddr's address, unmapped from IPv6 when it is an IPv4 one; the zero address when RemoteAddr holds none. It is Config.ClientAddr's default.
+
+<sub>[httpauth/httpauth.go](../../httpauth/httpauth.go)</sub>
+<a id="httpauth.FromContext"></a>
+
+### httpauth.FromContext
+
+```go
+func FromContext(ctx context.Context) (limes.VerifiedCapability, bool)
+```
+
+FromContext is the capability Middleware authorized the request with, and whether ctx, or the context it was derived from, carries one.
+
+<sub>[httpauth/httpauth.go](../../httpauth/httpauth.go)</sub>
+<a id="httpauth.Middleware"></a>
+
+### httpauth.Middleware
+
+```go
+func Middleware(cfg Config) (func(next http.Handler) http.Handler, error)
+```
+
+Middleware is an http.Handler middleware that authorizes each request with cfg before next serves it, or refuses it with Verifier.ErrorResponse. next reads the capability with FromContext. A config without its verifier, audience or check is limes.ErrInvalidConfig.
+
+<sub>[httpauth/httpauth.go](../../httpauth/httpauth.go)</sub>
+<a id="httpauth.RequestURL"></a>
+
+### httpauth.RequestURL
+
+```go
+func RequestURL(r *http.Request) string
+```
+
+RequestURL is the absolute URL r was made to, as this server saw it: https when its connection is TLS, http otherwise, then r.Host and r.URL's path and query. It is Config.RequestURL's default, and trusts no header but Host.
+
+<sub>[httpauth/httpauth.go](../../httpauth/httpauth.go)</sub>
+<a id="httpauth.Config"></a>
+
+### httpauth.Config
+
+```go
+type Config struct {
+	// Verifier authorizes the request and answers a refusal. Required.
+	Verifier *limes.Verifier
+	// Audience is the service the requests are for: the token's audience
+	// must include it (limes.VerifyRequest.Audience). Required.
+	Audience string
+	// Check is what the request asks the capability to allow. Required. An
+	// error it returns is answered as Verifier.ErrorResponse answers it: a
+	// limes refusal as that refusal, any other error 500, without its text.
+	// A request no capability could allow is better routed past the
+	// middleware than refused here.
+	Check func(r *http.Request) (limes.CheckRequest, error)
+	// RequestURL is the request's absolute URL as the client sent it, which
+	// a key-bound capability's proof must name (RFC 9449 §4.3). Nil is the
+	// URL this server saw: https when the connection is TLS, http
+	// otherwise, then r.Host and r.URL. Behind a proxy that changes the
+	// scheme, host or path, set it, from what the proxy is trusted to say;
+	// X-Forwarded-* is never read by default, since any client can send it.
+	RequestURL func(r *http.Request) string
+	// ClientAddr is the client's address, which a capability constrained to
+	// source networks is held to. Nil is r.RemoteAddr's address, the zero
+	// address when it has none. Behind a proxy, set it, as RequestURL.
+	ClientAddr func(r *http.Request) netip.Addr
+}
+```
+
+Config is what Middleware authorizes a request with.
+
+<sub>[httpauth/httpauth.go](../../httpauth/httpauth.go)</sub>

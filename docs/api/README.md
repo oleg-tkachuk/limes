@@ -19,7 +19,7 @@ directory finds it. The error codes, their HTTP status and category are in
 |---|---|---|
 | [Capabilities and caveats](capabilities.md) | `limes` | What a capability is and carries: its principal, its caveats, its amounts and ceilings, and the checks an operation is held to. |
 | [Issuing, delegating and signing](issuing.md) | `limes` | Minting a capability, narrowing it for a delegate, and the keys and signers behind both. |
-| [Verifying and authorizing](verifying.md) | `limes` | Checking a presented token and authorizing a call with it. |
+| [Verifying and authorizing](verifying.md) | `limes` · `httpauth` | Checking a presented token and authorizing a call with it. |
 | [Inspecting a token](inspection.md) | `inspect` | Reading a token without trusting it, for debugging. |
 | [Proof of possession (DPoP)](dpop.md) | `dpop` · `redisreplay` | Binding a capability to a key (RFC 9449): proofs, nonces and the replay caches. |
 | [Keys and JWKS](keys.md) | `jwks` | Publishing the signing keys and resolving another issuer's (RFC 7517). |
@@ -37,6 +37,7 @@ directory finds it. The error codes, their HTTP status and category are in
 | Package | Module | Categories | |
 |---|---|---|---|
 | [`github.com/oleg-tkachuk/limes`](capabilities.md#package-limes) | `limes` | [Capabilities and caveats](capabilities.md) · [Issuing, delegating and signing](issuing.md) · [Verifying and authorizing](verifying.md) · [Biscuit](biscuit.md) · [Revocation](revocation.md) · [Storage](storage.md) · [Errors and refusals](errors.md) · [Observing](observing.md) | Package limes is an object-capability authorisation primitive designed for agentic workloads. |
+| [`github.com/oleg-tkachuk/limes/httpauth`](verifying.md#package-httpauth) | `limes` | [Verifying and authorizing](verifying.md) | Package httpauth authorizes every request to an HTTP resource server with a capability, as docs/guide.md's "Authorize every call" does by hand: it reads the Authorization and DPoP fields, has a limes.Verifier authorize the call, and answers a refusal the RFC 6750 / RFC 9449 / RFC 9457 way. |
 | [`github.com/oleg-tkachuk/limes/inspect`](inspection.md#package-inspect) | `limes` | [Inspecting a token](inspection.md) | Package inspect reads a capability token for tooling — a CLI that shows a token, a debugger, a log viewer — without verifying it. |
 | [`github.com/oleg-tkachuk/limes/dpop`](dpop.md#package-dpop) | `limes` | [Proof of possession (DPoP)](dpop.md) | Package dpop implements proof of possession after RFC 9449 (DPoP): a client signs a short JWT over each request with a key it holds, and a server checks the proof against the key a token is bound to. |
 | [`github.com/oleg-tkachuk/limes/redisreplay`](dpop.md#package-redisreplay) | `redisreplay` | [Proof of possession (DPoP)](dpop.md) | Package redisreplay is a dpop.ReplayCache over Redis, for a verifier that runs as several replicas: a proof replayed against any of them is refused, which an in-process dpop.MemoryReplayCache cannot promise. |
