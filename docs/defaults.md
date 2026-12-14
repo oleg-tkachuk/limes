@@ -79,6 +79,11 @@ it, or be marked breaking by hand.
 | `dpop.HMACNoncesConfig` | `Keys` | required |  |
 | `dpop.HMACNoncesConfig` | `Lifetime` | `DefaultNonceLifetime` |  |
 | `dpop.HMACNoncesConfig` | `Now` | `time.Now` |  |
+| `httpauth.Config` | `Verifier` | required |  |
+| `httpauth.Config` | `Audience` | required |  |
+| `httpauth.Config` | `Check` | required |  |
+| `httpauth.Config` | `RequestURL` | `httpauth.RequestURL` | The URL this server saw; no `X-Forwarded-*` header is read. |
+| `httpauth.Config` | `ClientAddr` | `httpauth.ClientAddr` | `RemoteAddr`'s address. |
 | `jwks.HandlerConfig` | `Keys` | required |  |
 | `jwks.HandlerConfig` | `Algorithms` | `AlgorithmEd25519` | Every key's entry names it. |
 | `jwks.HandlerConfig` | `Logger` | `slog.Default()` |  |
