@@ -13,7 +13,7 @@ replace github.com/oleg-tkachuk/limes => ../
 
 require (
 	github.com/alicebob/miniredis/v2 v2.41.0
-	github.com/oleg-tkachuk/limes v0.187.1
+	github.com/oleg-tkachuk/limes v0.188.0
 	github.com/redis/go-redis/v9 v9.24.1
 )
 
