@@ -62,6 +62,33 @@ own transaction ([Charge against the budget](#charge-against-the-budget)).
 Call `Verify` alone only where there is no operation to check, such as
 before a delegation.
 
+### Or wrap the handler
+
+`httpauth.Middleware` runs the flow above for every request to a
+`http.Handler`, and answers a refusal with `ErrorResponse` before the handler
+runs. The handler reads the capability with `httpauth.FromContext`.
+
+```go
+authorize, err := httpauth.Middleware(httpauth.Config{
+    Verifier: verifier,
+    Audience: "https://data.example.com",
+    Check: func(r *http.Request) (limes.CheckRequest, error) {
+        return limes.CheckRequest{Op: limes.OpGet, Resource: strings.TrimPrefix(r.URL.Path, "/")}, nil
+    },
+})
+mux.Handle("GET /corpus/", authorize(corpusHandler))
+// In corpusHandler: granted, _ := httpauth.FromContext(r.Context())
+```
+
+By default the URL a DPoP proof must name is the one the server saw (`https`
+over TLS, then `Host` and the path), and the client address is
+`RemoteAddr`'s. No `X-Forwarded-*` header is read, since any client can send
+one. Behind a proxy that rewrites them, set `Config.RequestURL` and
+`Config.ClientAddr` from what the proxy is trusted to say. An error `Check`
+returns is answered as `ErrorResponse` answers it, so an error that is no
+limes refusal gets a 500. Keep routes no capability could allow out of the
+middleware.
+
 Verification is local: the signature is checked against the resolved key,
 with no call to the issuer, before any claim is read. Each refusal is a
 distinct sentinel. Map it to your transport's status, or let
@@ -485,6 +512,13 @@ To raise it, raise `EntriesPerHolder` (and, for `dpop.MemoryReplayCache`,
 `Window`, which also narrows how far a client's clock may drift. The share
 also bounds what one holder costs the cache, so size it for the busiest
 holder you expect, not without bound.
+
+`exchange/clientauth` may share the token endpoint's replay cache: each
+client's assertions take a share of their own, held up to
+`clientauth.DefaultMaxAge` (5 min) plus the skews, some five times as long
+as a proof. A shared `dpop.MemoryReplayCache` then needs `MaxEntries` for
+both, since full it refuses proofs and assertions alike; give clientauth a
+cache of its own to keep one from crowding out the other.
 
 ## Narrow offline (Biscuit)
 
@@ -1526,28 +1560,84 @@ and nothing per call: `Bump` never touches `tenant_budgets`, `charges` or
 `reservations`, no trigger fires on them, and autovacuum passes them over.
 A counter-only profile would fork the migrations and their version
 numbers, so there is none. The name is fixed: every function, policy and
-migration names `limes.` outright, and the functions pin their
-`search_path` (migration 007), so no table or function a role creates
-earlier in a path stands in for pgstore's. Keep your own tables in a schema
-of your own beside it.
+migration names `limes.` outright, the policy functions name the catalog's
+operators in full (migrations 007 and 045), and every transaction a store
+runs pins its `search_path` to `pg_catalog` once your `Scope` has run, in a
+round trip of its own before any of the store's statements is prepared, so
+no table, type, function or operator a role creates anywhere on your role's
+path stands in for pgstore's. Your callbacks, `CheckTenant` and `CheckScope` run
+under your own path, given back for them and pinned again after. Keep your
+own tables in a schema of your own beside it.
 
 **Migrations.** `pgstore/migrate` creates and upgrades the schema; only a
-migration job imports it, so a serving binary links neither the
-migrations nor `tern`.
+migration job imports it, so a serving binary links none of the
+migrations. `migrate.Run` applies the same steps another tool would
+(below), its session's `search_path` pinned to `pg_catalog` from its first
+statement to its last, so no function, operator or type a role creates on
+the owner's path — whether the session, the role or the database sets it —
+stands in for the catalog's in a migration.
 
 - Run `migrate.Run` as the role that owns the schema, and serve as
   another. `migrate.Options.RuntimeRoles` grants the serving roles the
   schema, its tables (those of later versions too), its functions — which
   no other role may call — and only reads of the version table. Run it
-  before any migration of yours that refers to its tables.
+  before any migration of yours that refers to its tables. To change the
+  migrating role, give it the schema's tables as well as the schema
+  (`REASSIGN OWNED BY old TO new`): `ALTER SCHEMA ... OWNER TO` leaves
+  each table with its old owner, and `migrate.Run` refuses, with
+  `ErrSchemaOwner`, a version table it does not own or one that is not as
+  `ddl.Setup` made it (a policy, trigger, rule, constraint, default, other
+  column, an identity on its column, index, statistics object or child table on it, another table's
+  foreign key referencing it, a type it is a typed table of, unlogged, a
+  replica identity other than its primary key, a
+  privilege other than `SELECT` another role holds on it, or a role granted
+  it — a runtime role, or a login serving as a runtime group role — that is
+  a member of `pg_write_all_data`, which writes every table with no grant
+  on it), whose code would
+  run as the role migrating, or which would let another role change or
+  remove the version. On the version table it creates, `ddl.Setup` takes
+  back every privilege but `SELECT` that the migrating role's default
+  privileges give another role. Nor does it wait longer than five seconds for the
+  table's lock, or to read the version: a session holding one past that is
+  refused rather than waited on. A role with writes on the table can hold
+  it, and so can the database's owner, a member of `pg_maintain`, and a
+  vacuum waiting on a reader of the table (`wait_event` `BufferPin`, which
+  `pg_blocking_pids` does not show). Neither form of hand-over changes row-level security,
+  persistence or what other roles were granted: after it, disable row-level
+  security on `limes.schema_version`, `SET LOGGED`, `REPLICA IDENTITY
+  DEFAULT` and, for a typed table,
+  `NOT OF`, drop what `ddl.Setup` did not make — another role's foreign key
+  goes with the primary key, dropped `CASCADE` and added again — and revoke
+  other roles' privileges on it, `CASCADE` from a role that granted them
+  onward, and take back a membership of `pg_write_all_data`
+  (`REVOKE pg_write_all_data FROM ...`). The refusal names the roles
+  holding more than `SELECT` on it, those members among them.
+  `migrate.Run` takes back itself what the
+  runtime roles it grants (`Options.RuntimeRoles`) hold on it but `SELECT`,
+  before it checks the table. An empty `limes.schema_version` beside a
+  built store is a lost version (an unlogged table emptied at a crash, a
+  deleted row): `migrate.Run`, `ddl.Setup` and each step refuse it rather
+  than run every migration again, until its owner writes back the version
+  of the last migration the store has had. Every other table and sequence
+  of the store must be logged too: crash recovery and a failover empty an
+  unlogged table, and an emptied `limes.revocations` verifies again what
+  was revoked. `migrate.Run` refuses one left unlogged on every run, naming
+  each, until its owner runs `SET LOGGED` on it, the tables others
+  reference first. Ownership is the role's own, not its
+  groups': a member of the owning role migrates after `SET ROLE` to it.
 - The policies bind the owner too (`FORCE ROW LEVEL SECURITY`), and
   `migrate.Run` scopes each migration to every tenant. But the owner may
   turn them off, and a superuser or a `BYPASSRLS` role is never bound, so
   `CheckSchema` refuses with `ErrRuntimeRole` a pool of any of the three,
   of a role owning anything in the schema, or of one able to act as one of
-  these. It checks the session's role and the login role as well as the
-  current one, since a session that switched with `SET ROLE` can switch
-  back.
+  these. It refuses so too the database's owner and a member of
+  `pg_maintain`: row-level security holds them, but either may lock any
+  store table with no grant on it and hold back every migration, and a
+  member of `pg_write_all_data`, which may write the version with none. A
+  member granted nothing, such as a managed service's administrative role
+  (`rds_superuser`), is neither the store's concern nor refused. It checks
+  the session's role and the login role as well as the current one, since
+  a session that switched with `SET ROLE` can switch back.
 - One role for both is refused on purpose, and no option lets it pass:
   the policies bind the owner only until it turns them off, which it
   may, so a store served as the owner keeps tenants apart only as long as
@@ -1566,28 +1656,45 @@ migrations nor `tern`.
   with the migration job.
 - `migrate.Run` holds the advisory lock every `tern` migration takes,
   which is reentrant per session: a consumer migrating with `tern` calls
-  it on the connection its own run holds.
+  it on the connection its own run holds. It refuses a schema a later
+  pgstore migrated, with an error matching `limes.ErrInvalidConfig`. It
+  waits for that lock until its context ends, then names what holds it: a
+  session (backend, role and application), or a prepared transaction (its
+  global ID and owner), which holds the lock with no session until its
+  owner or a superuser runs `ROLLBACK PREPARED` on it.
 - Each transactional migration runs `READ COMMITTED`, whatever the
   defaults. Every migration that builds an index on an existing table
   builds it `CONCURRENTLY` and blocks no writes, so a `migrate.Run` at
   startup blocks none.
 - `CheckSchema` tells a readiness check whether the schema is at the
   version the package queries: `ErrSchemaMismatch` when it is behind
-  (`migrate.Run` has not run) or ahead (a later pgstore migrated).
-  `ReadSchemaVersion` reports both numbers (`Applied`, `Expected`), with no
+  (`migrate.Run` has not run) or ahead (a later pgstore migrated), and
+  `ErrSchemaRefused` for a store at that version that `migrate.Run` would
+  refuse: a version table not as `ddl.Setup` made it, a version column of
+  a type other than `int4` or a domain over it (not read), or a table or
+  sequence left unlogged. `ReadSchemaVersion` reports both numbers (`Applied`, `Expected`), with no
   more than SELECT on the version table.
 
 **Another migration tool.** Hand it the steps from `pgstore/migrate/ddl`,
-which links no `tern` and no driver (`migrate.Steps`, `migrate.Setup` and
+which links no driver (`migrate.Steps`, `migrate.Setup` and
 `migrate.Grants` are the same values): `ddl.Setup` once; each step's `SQL()`
 in a transaction of its own, or, where `InTransaction` is false, its
 `Statements()` one at a time outside one; then `ddl.Grants`. Never put two
 transactional steps in one transaction: each opens by setting `READ
 COMMITTED`, which PostgreSQL takes only as a transaction's first statement.
-Each step scopes itself as `migrate.Run` would and records its version in
-`limes.schema_version`, so `CheckSchema` reads it and `migrate.Run` can take
-over. A tool that applies files (Atlas, golang-migrate, Flyway) gets them
-written out once per pgstore upgrade, and checked in:
+Each step scopes itself as `migrate.Run` would, first refuses a schema or
+version table the role applying it does not own, or a version table that
+is not as `ddl.Setup` made it (SQLSTATE `LM003`), checking again after it
+locks the table against any change until the step commits, then checks the
+version column's type (a domain over `int4` is rebound to it, any other type
+than `pg_catalog.int4` refused unread, SQLSTATE `LM002`), and records its
+version in `limes.schema_version`, so `CheckSchema` reads it and
+`migrate.Run` can take over. `ddl.Setup` begins with the same checks. On an
+upgrade where a runtime role holds more than `SELECT` on the version table,
+run `ddl.VersionGrants` for those roles first, as the owner, which
+`migrate.Run` does itself; the checks refuse the table otherwise. A tool
+that applies files (Atlas, Flyway) gets them written out once per pgstore
+upgrade, and checked in:
 
 ```go
 steps, err := ddl.Steps()
@@ -1603,6 +1710,17 @@ for _, s := range steps {
 }
 grants, err := ddl.Grants([]string{"app"}) // last, one transaction
 ```
+
+Write every file again on each upgrade: a pgstore release may change the
+text of a step already applied (the checks each begins with), and a fresh
+database should get the current text. The tool then sees an applied file
+changed: Flyway refuses to migrate until `flyway repair`, and Atlas until
+`atlas migrate hash` rewrites `atlas.sum`. golang-migrate cannot apply these
+files: it sends a file as one string, which PostgreSQL runs as one
+transaction, so a non-transactional step fails (SQLSTATE `25001`), and its
+`x-multi-statement` mode splits at every `;`, cutting the dollar-quoted body
+each step begins with. Use `migrate.Run` there, or a tool that sends
+`Statements()` one at a time.
 
 Every statement ends with `;`. A vendored copy falls behind when a pgstore
 upgrade brings a step: compare the files with `ddl.Steps()` in a test of
@@ -1620,8 +1738,9 @@ opens is READ COMMITTED, so a call that waited on a lock reads what
 committed meanwhile; a `DB` of your own passes on the `pgx.TxOptions` it is
 given, or runs at the database's default. A pool or connection (or a `DB`
 that implements `pgstore.ConnLender`) lets the store send `BEGIN` with a
-call's first statement and a meter call's `COMMIT` with its last: a
-`Charge` takes four round trips, a `Bump` three. Any other `DB` — a wrapper
+call's first statements and a meter call's `COMMIT` with its last: a
+`Charge` takes five round trips, a `Bump` four, the first of each
+`BEGIN`, your `Scope` and the `search_path` pin on their own. Any other `DB` — a wrapper
 that embeds a pool among them — pays a round trip each for `BEGIN` and
 `COMMIT`. The store logs which it took when it is built.
 

@@ -19,6 +19,13 @@ func isDeadlock(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.DeadlockDetected
 }
 
+// isLostStatement reports whether err is PostgreSQL refusing a prepared
+// statement the session no longer has.
+func isLostStatement(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.InvalidSQLStatementName
+}
+
 // logKeyOp names the meter call a log line is about, one of the op names
 // below.
 const logKeyOp = "op"

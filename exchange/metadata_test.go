@@ -2,10 +2,12 @@ package exchange
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/oleg-tkachuk/limes"
@@ -103,6 +105,37 @@ func TestAuthorizationServerMetadataHandler(t *testing.T) {
 	}
 	if _, err := NewAuthorizationServerMetadataHandler(AuthorizationServerMetadata{Issuer: exchangeAudience}); err == nil {
 		t.Error("a document with no token endpoint was served")
+	}
+}
+
+// A JWT authentication method is served with its signing algorithms, and
+// "none" among them is refused (RFC 8414 §2). A document naming the method
+// without them is served, as it was before the field existed.
+func TestAuthorizationServerMetadataSigningAlgs(t *testing.T) {
+	algs := []string{"EdDSA", "ES256"}
+	md := AuthorizationServerMetadata{
+		Issuer: exchangeAudience, TokenEndpoint: tokenEndpoint,
+		TokenEndpointAuthMethodsSupported: []string{AuthMethodPrivateKeyJWT}, TokenEndpointAuthSigningAlgValuesSupported: algs,
+	}
+	h, err := NewAuthorizationServerMetadataHandler(md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := getJSON(t, h)
+	if got := anyStrings(doc["token_endpoint_auth_signing_alg_values_supported"]); !slices.Equal(got, algs) {
+		t.Errorf("token_endpoint_auth_signing_alg_values_supported = %v, want %v", got, algs)
+	}
+	for _, none := range []string{algNone, strings.ToUpper(algNone), "None"} {
+		withNone := md
+		withNone.TokenEndpointAuthSigningAlgValuesSupported = []string{"EdDSA", none}
+		if _, err := NewAuthorizationServerMetadataHandler(withNone); !errors.Is(err, limes.ErrInvalidConfig) {
+			t.Errorf("%q among the algorithms: err = %v, want ErrInvalidConfig", none, err)
+		}
+	}
+	without := md
+	without.TokenEndpointAuthSigningAlgValuesSupported = nil
+	if _, err := NewAuthorizationServerMetadataHandler(without); err != nil {
+		t.Errorf("private_key_jwt without algorithms: %v, want it served as before", err)
 	}
 }
 

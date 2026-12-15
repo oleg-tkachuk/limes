@@ -99,7 +99,7 @@ func (s *Store) insert(ctx context.Context, tx pgx.Tx, c limes.Capability, capab
 		return fmt.Errorf("%w: %s", limes.ErrAlreadyExists, c.ID)
 	}
 	if s.checkTenant != nil {
-		if err := s.checkTenant(ctx, tx, c.Subject.TenantID); err != nil {
+		if err := asConsumer(tx, func() error { return s.checkTenant(ctx, tx, c.Subject.TenantID) }); err != nil {
 			return err
 		}
 	}
@@ -255,12 +255,16 @@ func (s *Store) GetRecord(ctx context.Context, id uuid.UUID) (limes.Record, erro
 
 // sqlIsRevoked asks limes.is_revoked (migrate/ddl/migrations/004_revocation_checks.sql)
 // in one statement, outside any transaction: one round trip on the path
-// every request takes.
-const sqlIsRevoked = `SELECT self, deepest, in_chain FROM limes.is_revoked($1, $2)`
+// every request takes. Its parameters name their types, so an overload in
+// schema limes taking text, which an argument of unknown type would resolve
+// to, does not answer in its place. They do not make every overload lose: one
+// taking these two and a further parameter with a default makes the call
+// ambiguous, and it fails (42725) rather than answering.
+const sqlIsRevoked = `SELECT self, deepest, in_chain FROM limes.is_revoked($1::pg_catalog.uuid, $2::pg_catalog.int4)`
 
 // sqlRevocationLineage asks limes.revocation_lineage
 // (migrate/ddl/migrations/018_revocation_lineage.sql), as sqlIsRevoked asks is_revoked.
-const sqlRevocationLineage = `SELECT self, deepest, in_chain, ancestors, known FROM limes.revocation_lineage($1, $2)`
+const sqlRevocationLineage = `SELECT self, deepest, in_chain, ancestors, known FROM limes.revocation_lineage($1::pg_catalog.uuid, $2::pg_catalog.int4)`
 
 // IsRevoked answers for the capability and every ancestor still on record,
 // across every tenant whatever the call's scope, in one round trip: the
@@ -498,7 +502,7 @@ SELECT c.capability FROM limes.capabilities c
 WHERE c.tenant_id = $1 AND c.principal_type = $2 AND c.subject = $3
   AND ($4 OR c.expires_at > $5)
   AND ($6 OR NOT EXISTS (SELECT 1 FROM limes.revocations r WHERE r.capability_id = c.id))
-  AND ($7::uuid IS NULL OR c.id > $7)
+  AND ($7::pg_catalog.uuid IS NULL OR c.id > $7)
 ORDER BY c.id
 LIMIT $8`
 
@@ -547,7 +551,7 @@ func (s *Store) ListByPrincipal(ctx context.Context, req limes.ListByPrincipalRe
 const (
 	// sqlIsBiscuitRevoked asks limes.is_biscuit_revoked in one statement,
 	// as sqlIsRevoked does.
-	sqlIsBiscuitRevoked = `SELECT limes.is_biscuit_revoked($1)`
+	sqlIsBiscuitRevoked = `SELECT limes.is_biscuit_revoked($1::pg_catalog.bytea[])`
 
 	sqlRevokeBiscuit = `
 INSERT INTO limes.biscuit_revocations (revocation_id, capability_id, tenant_id, revoked_at, note, actor)

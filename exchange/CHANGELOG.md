@@ -2,6 +2,39 @@
 
 Every release of the exchange module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.28.4](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.3...exchange%2Fv0.28.4) (2026-12-14)
+
+### Dependencies
+
+* require limes v0.188.0
+
+## [0.28.3](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.2...exchange%2Fv0.28.3) (2026-11-30)
+
+### Bug Fixes
+
+* **exchange:** refuse "none" in any case among the metadata's signing algorithms ([08d221a](https://github.com/oleg-tkachuk/limes/commit/08d221afbd41c457e4d65d70994f4ad19cc4fe6c))
+* **jwtverify:** refuse a sid of white space alone ([e151e0f](https://github.com/oleg-tkachuk/limes/commit/e151e0fff12596157177f6000c0f24efb9577174))
+
+## [0.28.2](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.1...exchange%2Fv0.28.2) (2026-11-30)
+
+### Bug Fixes
+
+* **clientauth:** refuse a duplicate algorithm or an overflowing MaxAge ([bbbdbe4](https://github.com/oleg-tkachuk/limes/commit/bbbdbe47d4a173551435b226270a8596bf75f563))
+* **exchange:** compare token times to the instant, not jwx's global truncation ([4c7ead2](https://github.com/oleg-tkachuk/limes/commit/4c7ead2fcc6a7720c66c69409e702ac75d786ae9))
+
+## [0.28.1](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.0...exchange%2Fv0.28.1) (2026-11-30)
+
+### Bug Fixes
+
+* **exchange:** hold a client assertion's jti past its last accepted instant ([5b2f69d](https://github.com/oleg-tkachuk/limes/commit/5b2f69de104d0df7fffc18860c136a64094e4692))
+
+## [0.28.0](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.27.0...exchange%2Fv0.28.0) (2026-11-30)
+
+### Features
+
+* **exchange:** ask a client past its replay share to retry later ([771fde9](https://github.com/oleg-tkachuk/limes/commit/771fde92d6ecf400f0f7270fc42641339840eb89))
+* **exchange:** authenticate clients by private_key_jwt ([fa24783](https://github.com/oleg-tkachuk/limes/commit/fa24783a56da4b3f2f48737e32b786e6ff9ff962))
+
 ## [0.27.0](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.26.1...exchange%2Fv0.27.0) (2026-11-15)
 
 ### ⚠ BREAKING CHANGES

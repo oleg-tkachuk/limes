@@ -259,6 +259,7 @@ func TestIntrospectionTellsAnUnauthorizedClientAndAServerError(t *testing.T) {
 		"the sentinel wrapped":   {fmt.Errorf("%s may not introspect: %w", mcpServer, ErrUnauthorizedClient), http.StatusBadRequest, codeUnauthorizedClient, slog.LevelWarn},
 		"a server error":         {ErrServerError, http.StatusInternalServerError, codeServerError, slog.LevelError},
 		"a server error wrapped": {fmt.Errorf("look up %s: %w", mcpServer, ErrServerError), http.StatusInternalServerError, codeServerError, slog.LevelError},
+		"past its replay share":  {fmt.Errorf("%s: %w", mcpServer, dpop.ErrReplayQuota), http.StatusTooManyRequests, codeTemporarilyUnavailable, slog.LevelWarn},
 	} {
 		refusal := tc.err
 		logs := &records{}

@@ -36,7 +36,7 @@ var migrationFiles embed.FS
 const MigrationsDir = "migrations"
 
 // Files are the migrations as files, under MigrationsDir: for a tool that
-// reads a directory, and for pgstore/migrate's tern.
+// reads a directory, and for pgstore/migrate.
 func Files() fs.FS { return migrationFiles }
 
 // Version is the last migration's: the version a schema is at once every
@@ -54,8 +54,8 @@ const (
 
 // Step is one migration as a consumer's own migration tool applies it.
 type Step struct {
-	// Version is the schema's version once the step has run: tern's
-	// numbering, from one without a gap.
+	// Version is the schema's version once the step has run, numbered from
+	// one without a gap, as tern numbers a migration.
 	Version int
 	// Name is the migration's file name, such as "001_records.sql".
 	Name string
@@ -68,45 +68,153 @@ type Step struct {
 	InTransaction bool
 }
 
-// stepPrelude begins a step run in a transaction: read committed, and
-// scoped to every tenant for that transaction alone, without which a
-// migration that moves rows sees none under the forced row-level security.
-var stepPrelude = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;\nSELECT set_config('" +
-	pgschema.SettingAllTenants + "', '" + pgschema.SettingAllTenantsOn + "', true);\n"
+// stepPrelude begins a step run in a transaction: read committed, scoped
+// to every tenant for that transaction alone, without which a migration
+// that moves rows sees none under the forced row-level security, and its
+// search path pinned to the catalog, so that nothing a role creates on the
+// tool's own path stands in for a name a migration calls.
+var stepPrelude = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;\nSELECT pg_catalog.set_config('" +
+	pgschema.SettingAllTenants + "', '" + pgschema.SettingAllTenantsOn + "', true),\n       pg_catalog.set_config('" +
+	pgschema.SettingSearchPath + "', '" + pgschema.PinnedSearchPath + "', true);\n"
 
 // stepSeparator ends a migration's last statement before the one SQL adds,
 // whether or not the migration ends it itself.
 const stepSeparator = "\n;\n"
 
+// sqlVersionGuard begins Setup and every step, before any version is
+// written or read: a version column an earlier Setup bound, on a tool's
+// path, to a type a role created there would otherwise have that role's
+// code run on every version written, as the role writing it. A column of
+// the catalog's int4 is left as it is, so a view a reader makes of it stops
+// nothing; a domain over int4 is rebound to it, which converts no value;
+// any other type is refused (pgschema.SQLStateVersionType) unread, since
+// reading or converting it runs its owner's casts. Before any of that, a
+// schema or version table the role running it does not own, or a version
+// table not as Setup made it (pgschema.VersionTableOwn), is
+// refused (pgschema.SQLStateNotOwner): its owner's code would run as that
+// role on every version read or written, as it would after a Setup that
+// found the schema made by another role, or after ALTER SCHEMA ... OWNER TO
+// left the table to the former owner. Between the two checks it locks the
+// table against any change to it (lockVersionTable) to the end of its
+// transaction, so nothing another role holding TRIGGER on it adds after the
+// check runs at a version written in the same transaction. Every name is the
+// catalog's, in full: a tool runs it on its own session's path.
+const sqlVersionGuard = `DO $limes_version$
+BEGIN
+` + sqlRefuseNotOwned + `
+` + sqlLockVersion + `
+` + sqlRefuseNotOwned + `
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
+    WHERE a.attrelid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass
+      AND a.attname OPERATOR(pg_catalog.=) '` + pgschema.VersionColumn + `'
+      AND a.atttypid OPERATOR(pg_catalog.=) 'pg_catalog.int4'::pg_catalog.regtype) THEN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) a.atttypid
+      WHERE a.attrelid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass
+        AND a.attname OPERATOR(pg_catalog.=) '` + pgschema.VersionColumn + `'
+        AND t.typtype OPERATOR(pg_catalog.=) '` + pgschema.TyptypeDomain + `'
+        AND t.typbasetype OPERATOR(pg_catalog.=) 'pg_catalog.int4'::pg_catalog.regtype) THEN
+      RAISE EXCEPTION USING ERRCODE = '` + pgschema.SQLStateVersionType + `',
+        MESSAGE = '` + versionTable + `.` + pgschema.VersionColumn + ` ` + pgschema.VersionTypeMessage + `';
+    END IF;
+    ALTER TABLE ` + versionTable + ` ALTER COLUMN ` + pgschema.VersionColumn + ` TYPE pg_catalog.int4;
+  END IF;
+END
+$limes_version$;`
+
+// sqlRefuseNotOwned refuses (pgschema.SQLStateNotOwner) a version table
+// the role running it does not own, in a schema it does not own, or one that
+// is not as Setup made it (pgschema.VersionTableOwn).
+const sqlRefuseNotOwned = `  IF NOT EXISTS (SELECT FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+    WHERE c.oid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass
+      AND pg_catalog.pg_get_userbyid(n.nspowner) OPERATOR(pg_catalog.=) current_user
+      AND ` + pgschema.VersionTableOwn + `) THEN
+    RAISE EXCEPTION USING ERRCODE = '` + pgschema.SQLStateNotOwner + `',
+      MESSAGE = '` + schema + ` or ` + versionTable + ` ` + pgschema.NotOwnerMessage + `',
+      HINT = '` + pgschema.NotOwnerRemedy + `' OPERATOR(pg_catalog.||) COALESCE('; ` + pgschema.GranteesNamed + `' OPERATOR(pg_catalog.||)
+        (SELECT ` + pgschema.VersionTableGrantees + ` FROM pg_catalog.pg_class c
+          WHERE c.oid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass), '');
+  END IF;`
+
+// lockVersionTable is the lock the guard and the version record take on the
+// version table: it conflicts with every statement that changes the table,
+// CREATE TRIGGER among them, and with no read, so a runtime role reading the
+// version waits for nothing.
+const lockVersionTable = "SHARE ROW EXCLUSIVE"
+
+// sqlLockVersion takes lockVersionTable on the version table, waiting no
+// longer than pgschema.VersionLockTimeout, and refuses
+// (pgschema.SQLStateVersionBusy) a table another session holds past it: a
+// role with writes on the table could otherwise hold the run off until its
+// context ends. The session's own lock timeout is back once it holds the
+// lock, for the migration that follows in the same transaction; the lock,
+// taken in a block that ends without error, is held to the transaction's
+// end.
+const sqlLockVersion = `  DECLARE
+    limes_lock_timeout pg_catalog.text := pg_catalog.current_setting('` + pgschema.SettingLockTimeout + `');
+  BEGIN
+    PERFORM pg_catalog.set_config('` + pgschema.SettingLockTimeout + `', '` + pgschema.VersionLockTimeout + `', true);
+    LOCK TABLE ONLY ` + versionTable + ` IN ` + lockVersionTable + ` MODE;
+    PERFORM pg_catalog.set_config('` + pgschema.SettingLockTimeout + `', limes_lock_timeout, true);
+  EXCEPTION WHEN lock_not_available THEN
+    RAISE EXCEPTION USING ERRCODE = '` + pgschema.SQLStateVersionBusy + `',
+      MESSAGE = '` + versionTable + ` ` + pgschema.VersionBusyMessage + `',
+      HINT = '` + pgschema.VersionBusyRemedy + `';
+  END;`
+
 // record is the statement that records the step's version, so
-// pgstore.CheckSchema reads it and pgstore/migrate carries on from it.
+// pgstore.CheckSchema reads it and pgstore/migrate carries on from it. It
+// locks the version table and checks it again before it writes, in one
+// statement: a non-transactional step's guard ran in a transaction of its
+// own, so another role holding TRIGGER on the table could have hung one on
+// it since.
 func (s Step) record() string {
-	return fmt.Sprintf("UPDATE %s SET version = %d;", versionTable, s.Version)
+	return fmt.Sprintf(`DO $limes_version$
+BEGIN
+%s
+%s
+  UPDATE ONLY %s SET version = %d;
+  IF NOT FOUND THEN
+%s
+  END IF;
+END
+$limes_version$;`, sqlLockVersion, sqlRefuseNotOwned, versionTable, s.Version, sqlRaiseVersionLost)
 }
 
+// sqlRaiseVersionLost refuses (pgschema.SQLStateVersionLost) a version
+// table that holds no row although the store is built: the version was
+// lost, and recording one over the store, or 0 under it, would make the
+// steps already applied run again.
+const sqlRaiseVersionLost = `    RAISE EXCEPTION USING ERRCODE = '` + pgschema.SQLStateVersionLost + `',
+      MESSAGE = '` + versionTable + ` ` + pgschema.VersionLostMessage + `',
+      HINT = '` + pgschema.VersionLostRemedy + `';`
+
 // SQL is what a tool applies for a transactional step: the prelude, the
-// migration, then the version record, ending with a statement terminator.
-// For a non-transactional step it is the migration and the record as one
-// text, which a tool that sends one string runs as an implicit transaction;
-// send Statements instead.
+// version guard, the migration, then the version record, ending with a
+// statement terminator. For a non-transactional step it is the guard, the
+// migration and the record as one text, which a tool that sends one string
+// runs as an implicit transaction; send Statements instead.
 func (s Step) SQL() string {
+	body := sqlVersionGuard + "\n" + s.Migration + stepSeparator + s.record()
 	if !s.InTransaction {
-		return s.Migration + stepSeparator + s.record()
+		return body
 	}
-	return stepPrelude + s.Migration + stepSeparator + s.record()
+	return stepPrelude + body
 }
 
 // Statements is the step as a tool sends it. A transactional step is SQL
-// alone, run as one transaction. A non-transactional step is each of its
-// statements and then the version record, to send one at a time outside
-// any transaction. Such a migration holds no dollar-quoted body and ends
-// each statement at a line's end, which is what lets it be split here
-// without a parser; a test holds every one to that.
+// alone, run as one transaction. A non-transactional step is the version
+// guard, each of its statements, then the version record, each one
+// statement, to send one at a time outside any transaction. Such a
+// migration holds no dollar-quoted body and ends each statement at a line's
+// end, which is what lets it be split here without a parser; a test holds
+// every one to that.
 func (s Step) Statements() []string {
 	if s.InTransaction {
 		return []string{s.SQL()}
 	}
-	return append(splitStatements(s.Migration), s.record())
+	return append(append([]string{sqlVersionGuard}, splitStatements(s.Migration)...), s.record())
 }
 
 // splitStatements is sql's statements, each ending at a line that ends with
@@ -134,14 +242,70 @@ var disableTxPattern = regexp.MustCompile(`(?m)^---- tern: disable-tx ----$`)
 var migrationName = regexp.MustCompile(`^(\d+)_.+\.sql$`)
 
 // sqlSetupVersion creates the schema and the version table at version 0,
-// as pgstore/migrate's tern does before the first migration.
+// as pgstore/migrate does before the first migration. It names the
+// catalog's type, function and operator in full: a tool runs it on its own
+// session's path, and a type bound to the version column when the table is
+// made would be checked on every version written after. The version guard
+// goes before the first version is written, on a table an earlier Setup
+// made.
 const sqlSetupVersion = `CREATE SCHEMA IF NOT EXISTS ` + schema + `;
-CREATE TABLE IF NOT EXISTS ` + versionTable + `(version int4 NOT NULL PRIMARY KEY);
-INSERT INTO ` + versionTable + `(version) SELECT 0 WHERE 0 = (SELECT count(*) FROM ` + versionTable + `);`
+` + sqlCreateVersionTable + `
+` + sqlVersionGuard + `
+` + sqlSetupFirstVersion
+
+// sqlCreateVersionTable creates the version table when there is none, and
+// takes back from every other role each privilege but SELECT that the
+// creating role's default privileges gave it on the new table: the guard
+// refuses those (pgschema.VersionTableOwn), and they would otherwise refuse
+// a fresh install by a role whose defaults give an application role DML on
+// every table, as ddl.Grants sets in the store's schema. A table that was
+// already there is left to the guard.
+const sqlCreateVersionTable = `DO $limes_setup$
+DECLARE
+  p pg_catalog.record;
+BEGIN
+  IF pg_catalog.to_regclass('` + versionTable + `') IS NULL THEN
+    CREATE TABLE ` + versionTable + `(version pg_catalog.int4 NOT NULL PRIMARY KEY);
+    FOR p IN SELECT a.grantee, a.privilege_type
+      FROM pg_catalog.pg_class c, pg_catalog.aclexplode(c.relacl) a
+      WHERE c.oid OPERATOR(pg_catalog.=) '` + versionTable + `'::pg_catalog.regclass
+        AND a.grantee OPERATOR(pg_catalog.<>) c.relowner
+        AND a.privilege_type OPERATOR(pg_catalog.<>) '` + pgschema.PrivilegeSelect + `'
+    LOOP
+      EXECUTE pg_catalog.format('REVOKE %s ON ` + versionTable + ` FROM %s CASCADE', p.privilege_type,
+        CASE WHEN p.grantee OPERATOR(pg_catalog.=) ` + pgschema.ACLPublicGrantee + `::pg_catalog.oid THEN 'PUBLIC'
+          ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.grantee)) END);
+    END LOOP;
+  END IF;
+END
+$limes_setup$;`
+
+// sqlSetupFirstVersion writes version 0 into an empty version table. Like a
+// step's record it locks the table and checks it again first, in one
+// statement: a tool may send Setup's statements one at a time, the guard's
+// lock ending with the guard's own statement. An empty version table beside
+// the table the first migration creates (pgschema.BuiltMarkerTable) is a
+// lost version, not a new store, and is refused (sqlRaiseVersionLost);
+// beside any other table, a tool's own history among them, it is a new store.
+const sqlSetupFirstVersion = `DO $limes_version$
+BEGIN
+` + sqlLockVersion + `
+` + sqlRefuseNotOwned + `
+  IF NOT EXISTS (SELECT FROM ONLY ` + versionTable + `)
+    AND pg_catalog.to_regclass('` + pgschema.BuiltMarkerTable + `') IS NOT NULL THEN
+` + sqlRaiseVersionLost + `
+  END IF;
+  INSERT INTO ` + versionTable + `(version) SELECT 0 WHERE 0 OPERATOR(pg_catalog.=) (SELECT pg_catalog.count(*) FROM ` + versionTable + `);
+END
+$limes_version$;`
 
 // Setup is the SQL a consumer's tool runs once, before the first Step: it
-// creates the schema and the version table at version 0. Run it as the role
-// that owns the schema and applies the steps.
+// creates the schema and the version table at version 0, takes back every
+// privilege but SELECT that the running role's default privileges give
+// another role on a version table it creates, and refuses a
+// version column of a type other than the catalog's int4 or a domain over
+// it, as every Step does first. Run it as the role that owns the schema and
+// applies the steps.
 func Setup() string { return sqlSetupVersion }
 
 // Steps are the migrations in order, numbered from one without a gap, as
@@ -221,6 +385,34 @@ func quoteIdentifier(parts ...string) string {
 	return strings.Join(quoted, ".")
 }
 
+// VersionGrants are the statements of Grants that leave each runtime role
+// reads alone of the version table, whatever else it was granted on it
+// before, at the table's level or its column's. Run them in one transaction,
+// as the table's owner. It refuses a name that is not one role
+// (CheckRuntimeRoles).
+func VersionGrants(roles []string) ([]string, error) {
+	if err := CheckRuntimeRoles(roles); err != nil {
+		return nil, err
+	}
+	var stmts []string
+	for _, r := range roles {
+		stmts = append(stmts, versionGrants(r)...)
+	}
+	return stmts, nil
+}
+
+// versionGrants are VersionGrants for one role: the version table is the
+// migrator's, and a runtime role only reads it. Revoking a privilege on a
+// table revokes it on each of its columns too.
+func versionGrants(r string) []string {
+	versions := quoteIdentifier(schema, versionTableName)
+	role := quoteIdentifier(r)
+	return []string{
+		"REVOKE ALL ON " + versions + " FROM " + role,
+		"GRANT SELECT ON " + versions + " TO " + role,
+	}
+}
+
 // Grants are the statements that give each runtime role what the stores
 // need of the schema: USAGE on it, SELECT, INSERT, UPDATE and DELETE on its
 // tables, SELECT alone on the version table, EXECUTE on its functions,
@@ -233,17 +425,14 @@ func Grants(roles []string) ([]string, error) {
 		return nil, err
 	}
 	schemaName := quoteIdentifier(schema)
-	versions := quoteIdentifier(schema, versionTableName)
 	var stmts []string
 	for _, r := range roles {
 		role := quoteIdentifier(r)
 		stmts = append(stmts,
 			"GRANT USAGE ON SCHEMA "+schemaName+" TO "+role,
-			"GRANT "+tablePrivileges+" ON ALL TABLES IN SCHEMA "+schemaName+" TO "+role,
-			// The version table is the migrator's; a runtime role only
-			// reads it.
-			"REVOKE "+tablePrivileges+" ON "+versions+" FROM "+role,
-			"GRANT SELECT ON "+versions+" TO "+role,
+			"GRANT "+tablePrivileges+" ON ALL TABLES IN SCHEMA "+schemaName+" TO "+role)
+		stmts = append(stmts, versionGrants(r)...)
+		stmts = append(stmts,
 			// The schema's functions: the policies' scope checks and the
 			// revocation checks, which no other role may call.
 			"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA "+schemaName+" TO "+role,

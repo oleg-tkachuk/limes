@@ -141,7 +141,10 @@ func run(m *testing.M) (int, error) {
 	if _, err := owner.Exec(ctx, sqlCreateDBClock); err != nil {
 		return 0, err
 	}
-	if clocked, err = poolWith(ctx, dsn, appUser, appPassword, map[string]string{searchPathParam: dbClockPath}); err != nil {
+	// The store pins its statements' search path, so the clock's now()
+	// answers for pg_catalog's only on the pinned path.
+	pinnedSearchPath = dbClockPinnedPath
+	if clocked, err = poolWith(ctx, dsn, appUser, appPassword, map[string]string{searchPathParam: dbClockPath, dbClockSetting: dbClockOn}); err != nil {
 		return 0, err
 	}
 	defer clocked.Close()

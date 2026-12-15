@@ -39,7 +39,7 @@ const (
 	// the tenant whose key tenantLockKey is, for a statement that reads the
 	// tenant rather than takes it as $2.
 	tenantLockKeyOpen  = `hashtextextended((`
-	tenantLockKeyClose = `)::text, $1)`
+	tenantLockKeyClose = `)::pg_catalog.text, $1)`
 
 	// sqlTakeTenantLock takes the advisory lock of class $1 on tenant $2 alone,
 	// and sqlShareTenantLock shares it, until the transaction ends.
@@ -199,8 +199,8 @@ func (s *Store) EraseTenant(ctx context.Context, req limes.EraseTenantRequest, o
 		if onErased == nil {
 			return nil
 		}
-		mark := &callMark{id: req.TenantID.String()}
-		if err := sendWrites(ctx, tx, []heldStmt{markCallback(tx, mark)}, false); err != nil {
+		mark := &callMark{}
+		if err := sendWrites(ctx, tx, beforeCallback(tx, mark), false); err != nil {
 			return err
 		}
 		callbackCtx, end := withTx(ctx, tx)
@@ -210,9 +210,9 @@ func (s *Store) EraseTenant(ctx context.Context, req limes.EraseTenantRequest, o
 			return onErased(callbackCtx, Erased{Tx: lent, Result: out})
 		}()
 		if err != nil {
-			return callbackFailure(ctx, tx, mark, err)
+			return endedByCallback(tx, callbackFailure(ctx, tx, mark, err))
 		}
-		return endCallback(ctx, tx, mark, false)
+		return endedByCallback(tx, endCallback(ctx, tx, mark, false))
 	})
 	return out, err
 }

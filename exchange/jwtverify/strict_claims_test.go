@@ -10,6 +10,7 @@ import (
 	"github.com/lestrrat-go/jwx/v4/jws"
 
 	"github.com/oleg-tkachuk/limes/exchange"
+	"github.com/oleg-tkachuk/limes/exchange/internal/jose"
 )
 
 // jsonNull is a claim's value given as JSON null.
@@ -82,7 +83,7 @@ func TestVerifierRefusesAJSONSerializedJWS(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = v.VerifySubject(t.Context(), string(flattened))
-	if !errors.Is(err, exchange.ErrInvalidGrant) || !strings.Contains(err.Error(), notCompact) {
-		t.Errorf("a JSON-serialized JWS: err %v; want ErrInvalidGrant, %q", err, notCompact)
+	if !errors.Is(err, exchange.ErrInvalidGrant) || !strings.Contains(err.Error(), jose.NotCompact) {
+		t.Errorf("a JSON-serialized JWS: err %v; want ErrInvalidGrant, %q", err, jose.NotCompact)
 	}
 }

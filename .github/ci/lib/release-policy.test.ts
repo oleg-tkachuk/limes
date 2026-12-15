@@ -50,6 +50,14 @@ describe("loadPolicy", () => {
     assert.ok(policy.minorCommits > 0 && policy.patchCommits > 0);
     assert.ok(policy.immediateTypes.includes("security"));
   });
+  // Every commit that cuts a release of a module releases it: one fix
+  // bumps its patch, one feature its minor.
+  for (const [name, commit] of [
+    ["one fix", pending("fix(pgstore): a", Level.Patch)],
+    ["one feature", pending("feat(pgstore): a", Level.Minor)],
+  ] as const) {
+    test(`the repository's own releases ${name}`, () => assert.equal(isDue([commit], loadPolicy(REPO_ROOT)).due, true));
+  }
   for (const [name, body] of [
     ["a zero threshold", { minorCommits: 0, patchCommits: 5, immediateTypes: [] }],
     ["a fraction", { minorCommits: 1.5, patchCommits: 5, immediateTypes: [] }],

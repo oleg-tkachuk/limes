@@ -7,8 +7,8 @@ name: Release
 # A run first tags each release a merged release pull request planned: the
 # newest entry of a module's CHANGELOG.md that no tag names yet. It then
 # proposes the next release pull request: each module whose commits since its
-# last release are due by .github/release/release-policy.json — enough of
-# them, by the level each cuts, or one that is released at once —, or, by
+# last release are due by .github/release/release-policy.json — a single
+# fix or feature is enough —, or, by
 # hand, whatever is pending, its changelog entry written and every nested
 # module that requires limes raised to the limes it releases. A run by hand
 # with the prerelease channel instead tags a release candidate, vX.Y.Z-rc.N —

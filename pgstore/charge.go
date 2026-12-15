@@ -115,9 +115,7 @@ func (s *UsageStore) commitBump(ctx context.Context, tx pgx.Tx, c *counters, req
 	if onBumped != nil {
 		call = func(ctx context.Context) error { return onBumped(ctx, meter.Bumped{Receipt: receipt}) }
 	}
-	// A bump has no id of its own to mark its transaction with: each call
-	// marks it with one of its own.
-	if err := c.writeThenCall(ctx, tx, now, false, true, uuid.New().String(), call, then); err != nil {
+	if err := c.writeThenCall(ctx, tx, now, false, true, call, then); err != nil {
 		return meter.BumpReceipt{RequestCount: count}, err
 	}
 	return receipt, nil
@@ -492,7 +490,7 @@ func (c *counters) writeCharged(ctx context.Context, tx pgx.Tx, now time.Time, w
 	if onCharged != nil {
 		call = func(ctx context.Context) error { return onCharged(ctx, meter.Charged{Receipt: receipt}) }
 	}
-	return c.writeThenCall(ctx, tx, now, writeTenant, last, receipt.ChargeID.String(), call, then)
+	return c.writeThenCall(ctx, tx, now, writeTenant, last, call, then)
 }
 
 // spend adds spec's amount to every counter in c it is spent on — the
@@ -861,8 +859,13 @@ func keyConflict(err error, key uniqueKey, id uuid.UUID) error {
 
 // keyViolated reports whether err is a unique violation of key, the store's
 // own: a constraint of the same name on a table of the consumer's, which a
-// callback writes, is not.
+// callback writes, is not; nor is one under an outcome already unknown — a
+// callback that committed the call and then met it — which says more than
+// a conflict that changed nothing, and is answered as it is.
 func keyViolated(err error, key uniqueKey) bool {
+	if errors.Is(err, meter.ErrOutcomeUnknown) {
+		return false
+	}
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == uniqueViolation &&
 		pgErr.SchemaName == schema && pgErr.TableName == key.table && pgErr.ConstraintName == key.constraint

@@ -79,6 +79,11 @@ it, or be marked breaking by hand.
 | `dpop.HMACNoncesConfig` | `Keys` | required |  |
 | `dpop.HMACNoncesConfig` | `Lifetime` | `DefaultNonceLifetime` |  |
 | `dpop.HMACNoncesConfig` | `Now` | `time.Now` |  |
+| `httpauth.Config` | `Verifier` | required |  |
+| `httpauth.Config` | `Audience` | required |  |
+| `httpauth.Config` | `Check` | required |  |
+| `httpauth.Config` | `RequestURL` | `httpauth.RequestURL` | The URL this server saw; no `X-Forwarded-*` header is read. |
+| `httpauth.Config` | `ClientAddr` | `httpauth.ClientAddr` | `RemoteAddr`'s address. |
 | `jwks.HandlerConfig` | `Keys` | required |  |
 | `jwks.HandlerConfig` | `Algorithms` | `AlgorithmEd25519` | Every key's entry names it. |
 | `jwks.HandlerConfig` | `Logger` | `slog.Default()` |  |
@@ -195,9 +200,17 @@ it, or be marked breaking by hand.
 | `jwtverify.Config` | `ClockSkew` | `limes.DefaultLeeway` |  |
 | `jwtverify.Config` | `NoClockSkew` | off | `ClockSkew` applies. |
 | `jwtverify.Config` | `Now` | `time.Now` |  |
+| `clientauth.Config` | `Issuer` | required |  |
+| `clientauth.Config` | `Clients` | required |  |
+| `clientauth.Config` | `Replay` | required |  |
+| `clientauth.Config` | `Algorithms` | `jwtverify.DefaultAlgorithms()` | As `jwtverify.Config`'s. |
+| `clientauth.Config` | `MaxAge` | `DefaultMaxAge` |  |
+| `clientauth.Config` | `ClockSkew` | `limes.DefaultLeeway` |  |
+| `clientauth.Config` | `Now` | `time.Now` |  |
 
 | Constant | Value |
 |---|---|
+| `clientauth.DefaultMaxAge` | `5 * time.Minute` |
 | `exchange.DefaultMaxBodyBytes` | `64 << 10` |
 
 otelmetric and biscuit take no `Config`.

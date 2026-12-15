@@ -61,6 +61,7 @@ type Package struct {
 // order a category lists them.
 var packages = []Package{
 	{rootDir, ""},
+	{"httpauth", catVerifying},
 	{"inspect", catInspection},
 	{"dpop", catDPoP},
 	{"redisreplay", catDPoP},
@@ -69,6 +70,7 @@ var packages = []Package{
 	{"meter", catMetering},
 	{"exchange", catExchange},
 	{"exchange/jwtverify", catExchange},
+	{"exchange/clientauth", catExchange},
 	{"memstore", catStorage},
 	{"pgstore", catStorage},
 	{"pgstore/migrate", catStorage},

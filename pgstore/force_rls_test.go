@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/oleg-tkachuk/limes/pgstore/internal/pgschema"
 )
 
 // rlsTables are the tables row-level security guards: those that hold
@@ -148,7 +150,94 @@ const (
 	checkRolePassword = "limes-check-role-test"
 	// probeFunction is a function of the schema objectOwnerRole owns.
 	probeFunction = schema + ".check_role_probe()"
+	// databaseOwnerRole is given the test database for a while, and
+	// maintainMember membership in pgschema.MaintainRole.
+	databaseOwnerRole = "limes_database_owner"
+	maintainMember    = "limes_maintain_member"
+	// writesAllMember is a member of pgschema.WriteAllDataRole that reads
+	// the version through writesAllGroup, granted it, or through PUBLIC,
+	// which the version table's own check does not count.
+	writesAllMember = "limes_writes_all_member"
+	writesAllGroup  = "limes_writes_all_group"
 )
+
+// revokeWritesAllMember and joinWritesAll are what a case runs to leave
+// writesAllMember no grant of its own on the version table and to make it a
+// member of pgschema.WriteAllDataRole.
+const (
+	revokeWritesAllMember = "REVOKE SELECT ON " + versionTable + " FROM " + writesAllMember
+	joinWritesAll         = "GRANT " + pgschema.WriteAllDataRole + " TO " + writesAllMember
+)
+
+// A store served by a member of pg_write_all_data, which may write the
+// version table with no grant on it, that reads the version through a group
+// granted it is not as migrate.Run leaves it, on every pool: the version
+// table's check names the member.
+func TestCheckSchemaRefusesARoleThatWritesEveryTableThroughAGroup(t *testing.T) {
+	ctx := t.Context()
+	group := pgx.Identifier{writesAllGroup}.Sanitize()
+	t.Cleanup(func() { _, _ = owner.Exec(context.Background(), "DROP OWNED BY "+group+"; DROP ROLE IF EXISTS "+group) })
+	for _, stmt := range []string{"DROP ROLE IF EXISTS " + group, "CREATE ROLE " + group, "GRANT SELECT ON " + versionTable + " TO " + group} {
+		if _, err := owner.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	db := loginRole(t, writesAllMember, "", revokeWritesAllMember, "GRANT "+group+" TO "+writesAllMember, joinWritesAll)
+	for name, pool := range map[string]DB{"as the member": db, "as the runtime role": app} {
+		if err := CheckSchema(ctx, pool); !errors.Is(err, ErrSchemaRefused) || !strings.Contains(err.Error(), writesAllMember) {
+			t.Errorf("CheckSchema %s = %v, want ErrSchemaRefused naming %s", name, err, writesAllMember)
+		}
+	}
+}
+
+// A store served by a member of pg_write_all_data that reads the version
+// only through PUBLIC, which the version table's check leaves out, is
+// refused as served by that role.
+func TestCheckSchemaRefusesARoleThatWritesEveryTableReadingThroughPublic(t *testing.T) {
+	ctx := t.Context()
+	t.Cleanup(func() { _, _ = owner.Exec(context.Background(), "REVOKE SELECT ON "+versionTable+" FROM PUBLIC") })
+	db := loginRole(t, writesAllMember, "", revokeWritesAllMember, "GRANT SELECT ON "+versionTable+" TO PUBLIC", joinWritesAll)
+	if err := CheckSchema(ctx, db); !errors.Is(err, ErrRuntimeRole) || !strings.Contains(err.Error(), pgschema.WriteAllDataRole) {
+		t.Errorf("CheckSchema as a member of %s = %v, want ErrRuntimeRole naming it", pgschema.WriteAllDataRole, err)
+	}
+}
+
+// sqlDatabase is the database the test runs in, and its owner, to give it
+// back to.
+const sqlDatabase = `SELECT current_database(), pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()`
+
+// CheckSchema refuses a store served by a role that may hold any store
+// table's lock with no grant on it — the database's owner, a member of
+// pg_maintain — or one that can act as either: it holds back every
+// migration, and every store call behind it.
+func TestCheckSchemaRefusesARoleThatHoldsTheStoresLocks(t *testing.T) {
+	ctx := t.Context()
+	var database, was string
+	if err := owner.QueryRow(ctx, sqlDatabase).Scan(&database, &was); err != nil {
+		t.Fatal(err)
+	}
+	give := func(role string) error {
+		_, err := owner.Exec(context.Background(), "ALTER DATABASE "+pgx.Identifier{database}.Sanitize()+" OWNER TO "+pgx.Identifier{role}.Sanitize())
+		return err
+	}
+	dbOwner := loginRole(t, databaseOwnerRole, "")
+	t.Cleanup(func() { _ = give(was) })
+	if err := give(databaseOwnerRole); err != nil {
+		t.Fatal(err)
+	}
+	for name, db := range map[string]DB{
+		"the database's owner": dbOwner,
+		"a member of " + pgschema.MaintainRole: loginRole(t, maintainMember, "",
+			"GRANT "+pgschema.MaintainRole+" TO "+pgx.Identifier{maintainMember}.Sanitize()),
+	} {
+		if err := CheckSchema(ctx, db); !errors.Is(err, ErrRuntimeRole) {
+			t.Errorf("CheckSchema as %s: err = %v, want ErrRuntimeRole", name, err)
+		}
+	}
+	if err := CheckSchema(ctx, app); err != nil {
+		t.Errorf("CheckSchema as the runtime role = %v, want nil", err)
+	}
+}
 
 // loginRole creates a role that logs in and can read the schema version,
 // runs setup as the superuser, and returns a pool as the role; all of it goes

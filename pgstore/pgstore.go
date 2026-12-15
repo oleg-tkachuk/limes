@@ -594,19 +594,50 @@ func (c conn) runTx(ctx context.Context, writes bool, fn func(pgx.Tx) error) err
 		if !ok {
 			deferred = &deferTx{Tx: tx}
 		}
+		if deferred.lent == nil {
+			deferred.held = append(deferred.held, deferred.readSessionRole())
+		}
 		deferred.deferring = true
 		err := c.scope(ctx, deferred)
 		deferred.deferring = false
 		if err != nil {
 			return errScope(err)
 		}
-		return fn(deferred)
+		deferred.held = append(deferred.held, pinSearchPath())
+		deferred.heldFirst = true
+		err = fn(deferred)
+		deferred.lostStatement = deferred.lent != nil && isLostStatement(err)
+		return err
 	}, commitErr)
-	if deferred != nil && deferred.discarded {
-		c.log.WarnContext(ctx, "pgstore: a callback left the session under another role than it found; the connection is closed rather than given back")
+	if deferred != nil && deferred.lostStatement {
+		c.log.WarnContext(ctx, "pgstore: a statement prepared on the call's connection was gone; its statements are prepared afresh",
+			slog.Bool(logKeyClosed, deferred.discarded))
+	}
+	if deferred != nil && deferred.discarded && !deferred.lostStatement {
+		reason := discardRole
+		if deferred.callbackEnded {
+			reason = discardEnded
+		}
+		c.log.WarnContext(ctx, "pgstore: a callback left the session changed; the connection is closed rather than given back",
+			slog.String(logKeyReason, reason))
 	}
 	return reportFailure(ctx, c.log, err, writes)
 }
+
+// logKeyClosed is whether the call's connection was closed rather than
+// given back.
+const logKeyClosed = "closed"
+
+// Why a lent connection a callback ran on is closed rather than given back,
+// as runTx logs it.
+const (
+	// discardRole is a callback that left the session under another role
+	// than it found.
+	discardRole = "the callback left another role set"
+	// discardEnded is a callback that ended the call's transaction with SQL
+	// of its own, which may have left anything set for the session.
+	discardEnded = "the callback ended the call's transaction"
+)
 
 // inTenantTx is inTx for a call whose request names tenant: it refuses a
 // scope that does not admit tenant before fn reads a row, so a call under
@@ -661,7 +692,7 @@ func (c conn) inEveryTenantTx(ctx context.Context, fn func(pgx.Tx) error) error 
 func (c conn) admitting(ctx context.Context, tenant uuid.UUID, fn func(pgx.Tx) error) func(pgx.Tx) error {
 	return func(tx pgx.Tx) error {
 		if c.checkScope != nil {
-			if err := c.checkScope(ctx, tx, tenant); err != nil {
+			if err := asConsumer(tx, func() error { return c.checkScope(ctx, tx, tenant) }); err != nil {
 				return err
 			}
 		}

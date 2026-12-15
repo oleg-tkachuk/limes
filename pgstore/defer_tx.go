@@ -46,13 +46,56 @@ type deferTx struct {
 	// ran on the transaction (markCallback): lent goes back to its pool
 	// only under it.
 	callbackRole *string
+	// sessionRole is the role the transaction had as it began, read
+	// before the consumer's Scope, which may set one for the transaction,
+	// on a transaction a DB of one's own began (lent nil): after a callback
+	// the session's role is set back to none and the transaction's to this
+	// before COMMIT (endCallback).
+	sessionRole *string
 	// discarded is lent closed rather than given back as it was: a
-	// callback left the session under another role than it found.
+	// callback left the session under another role than it found, or ended
+	// the transaction with SQL of its own (callbackEnded).
 	discarded bool
+	// callbackEnded is a callback that ended the call's transaction with SQL
+	// of its own, its outcome unknown (endedByCallback): what it set for the
+	// session outside a transaction — a timeout, a search path, a setting
+	// the policies read — no ROLLBACK undoes, so lent is closed, not given
+	// back.
+	callbackEnded bool
+	// heldFirst sends what is held back in a batch of its own before the
+	// next statement, not with it: pgx prepares every new statement of a
+	// batch before the batch runs, and PostgreSQL fixes a statement's
+	// parameter types and names when it prepares it. Set after the search
+	// path pin is held, so no store statement is prepared before the pin
+	// holds, and after the consumer's path is held back for its hook
+	// (asConsumer), so the hook's first statement is prepared under it.
+	heldFirst bool
+	// lostStatement is the call failing on a statement pgx had prepared on
+	// lent that the session no longer has: SQL of the consumer's — a
+	// callback's, a Scope's — deallocated it (isLostStatement). pgx's cache
+	// still names it, so every later call on lent would fail the same way;
+	// rollback prepares afresh instead (forgetStatements).
+	lostStatement bool
+	// roleAfterCommit is the session's role read after the COMMIT queued
+	// in the last batch, when a callback ran (queueCommit); nil until read.
+	roleAfterCommit *string
 }
 
 // sqlSessionRole reads the session's role setting.
 const sqlSessionRole = `SELECT pg_catalog.current_setting('role')`
+
+// readSessionRole is sqlSessionRole as a statement held back for the
+// transaction's first batch, read into t.sessionRole.
+func (t *deferTx) readSessionRole() heldStmt {
+	return heldStmt{sql: sqlSessionRole, into: func(br pgx.BatchResults) error {
+		var role string
+		if err := br.QueryRow().Scan(&role); err != nil {
+			return err
+		}
+		t.sessionRole = &role
+		return nil
+	}}
+}
 
 // heldStmt is one statement a scope executed, not sent yet.
 type heldStmt struct {
@@ -109,6 +152,12 @@ func (t *deferTx) take() []heldStmt {
 // send sends b, if any, after BEGIN when the transaction is not begun yet
 // and after what is held back: results that read theirs first.
 func (t *deferTx) send(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	if t.heldFirst && b != nil {
+		t.heldFirst = false
+		if err := t.send(ctx, nil).Close(); err != nil {
+			return closedBatch{err}
+		}
+	}
 	held := t.take()
 	begin := !t.begun()
 	out := &pgx.Batch{}
@@ -131,18 +180,25 @@ func (t *deferTx) send(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	if t.commitQueued {
 		t.ended = true
 	}
-	return &drainedResults{BatchResults: br, begin: begin, held: len(held)}
+	return &drainedResults{BatchResults: br, begin: begin, held: held}
 }
 
-// drainHeld reads the results of BEGIN, when begin, and of n held-back
-// statements from br: BEGIN's error, or the scope's if one failed.
-func drainHeld(br pgx.BatchResults, begin bool, n int) error {
+// drainHeld reads the results of BEGIN, when begin, and of the held-back
+// statements from br, each by its into when it has one: BEGIN's error, or
+// the scope's if one failed.
+func drainHeld(br pgx.BatchResults, begin bool, held []heldStmt) error {
 	if begin {
 		if _, err := br.Exec(); err != nil {
 			return errBegin(err)
 		}
 	}
-	for range n {
+	for _, h := range held {
+		if h.into != nil {
+			if err := h.into(br); err != nil {
+				return errScope(err)
+			}
+			continue
+		}
 		if _, err := br.Exec(); err != nil {
 			return errScope(err)
 		}
@@ -173,6 +229,19 @@ func (t *deferTx) queueCommit(b *pgx.Batch) bool {
 		t.committed = true
 		return nil
 	})
+	if t.callbackRole != nil {
+		// Read after COMMIT, in the same batch: a role the callback set for
+		// the session and hid in the transaction behind SET LOCAL ROLE
+		// shows only once the transaction is over.
+		b.Queue(sqlSessionRole).QueryRow(func(row pgx.Row) error {
+			var role string
+			if err := row.Scan(&role); err != nil {
+				return err
+			}
+			t.roleAfterCommit = &role
+			return nil
+		})
+	}
 	t.commitQueued = true
 	return true
 }
@@ -304,7 +373,8 @@ func (t *deferTx) Conn() *pgx.Conn {
 
 // Commit commits: what is held back scopes nothing the transaction did, so
 // it is not sent. A lent connection whose callback left the session under
-// another role is closed rather than given back, as on rollback. On a lent connection, a transaction never begun commits
+// another role is closed rather than given back, as on rollback, whether
+// COMMIT went with the last batch or is sent here. On a lent connection, a transaction never begun commits
 // nothing and sends nothing, and one whose COMMIT went with its last batch
 // sends nothing more and reports whether it committed.
 func (t *deferTx) Commit(ctx context.Context) error {
@@ -317,7 +387,13 @@ func (t *deferTx) Commit(ctx context.Context) error {
 	}
 	switch {
 	case t.commitQueued && t.committed:
-		t.finish()
+		// sqlRoleKept ran before COMMIT, in the transaction, where a
+		// SET LOCAL ROLE can hide a session role the COMMIT then keeps.
+		defer t.finish()
+		if !t.keptRoleAfterCommit() {
+			t.discarded = true
+			return t.lent.Close(ctx)
+		}
 		return nil
 	case t.commitQueued:
 		return errors.Join(errNotCommitted, t.rollback(ctx))
@@ -362,11 +438,21 @@ func (t *deferTx) rollback(ctx context.Context) error {
 	if t.lent.PgConn().TxStatus() != txStatusIdle {
 		err = t.Tx.Rollback(ctx)
 	}
-	if !t.keepsCallbackRole(ctx) {
+	if !t.keepsCallbackRole(ctx) || !t.forgetStatements(ctx) {
 		t.discarded = true
 		err = errors.Join(err, t.lent.Close(ctx))
 	}
 	return err
+}
+
+// forgetStatements drops every statement prepared on lent, pgx's caches
+// with them, when the call lost one (lostStatement), so the next call on
+// it prepares what it runs: true when lent can go back.
+func (t *deferTx) forgetStatements(ctx context.Context) bool {
+	if !t.lostStatement {
+		return true
+	}
+	return t.lent.DeallocateAll(ctx) == nil
 }
 
 // keepsCallbackRole reports whether the session's role, read once the
@@ -376,6 +462,9 @@ func (t *deferTx) rollback(ctx context.Context) error {
 // before a COMMIT of its own, does not, and would serve the next call on
 // the connection. A role that cannot be read is not the one.
 func (t *deferTx) keepsCallbackRole(ctx context.Context) bool {
+	if t.callbackEnded {
+		return false
+	}
 	if t.callbackRole == nil {
 		return true
 	}
@@ -384,6 +473,19 @@ func (t *deferTx) keepsCallbackRole(ctx context.Context) bool {
 		return false
 	}
 	return role == *t.callbackRole
+}
+
+// keptRoleAfterCommit is keepsCallbackRole for a COMMIT sent in the last
+// batch, from the role read after it there: true when no callback ran, and
+// false when the role went unread.
+func (t *deferTx) keptRoleAfterCommit() bool {
+	if t.callbackEnded {
+		return false
+	}
+	if t.callbackRole == nil {
+		return true
+	}
+	return t.roleAfterCommit != nil && *t.roleAfterCommit == *t.callbackRole
 }
 
 // finish ends the transaction for the call and gives the lent connection
@@ -446,16 +548,16 @@ func (r errRow) Scan(...any) error { return r.err }
 type drainedResults struct {
 	pgx.BatchResults
 	begin bool
-	held  int
+	held  []heldStmt
 	err   error
 }
 
 // ready reads BEGIN's and the held statements' results the first time it
 // is called.
 func (d *drainedResults) ready() error {
-	if d.begin || d.held > 0 {
+	if d.begin || len(d.held) > 0 {
 		d.err = drainHeld(d.BatchResults, d.begin, d.held)
-		d.begin, d.held = false, 0
+		d.begin, d.held = false, nil
 	}
 	return d.err
 }

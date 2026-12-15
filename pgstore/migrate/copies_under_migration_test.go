@@ -56,7 +56,7 @@ func beforeCopiesUnder(t *testing.T) (*pgx.Conn, *tern.Migrator) {
 // the copies already on record: each under its capability and every
 // ancestor, so a quota set before the upgrade binds as it did.
 func TestCopiesUnderCountsTheCopiesAlreadyRecorded(t *testing.T) {
-	conn, m := beforeCopiesUnder(t)
+	conn, _ := beforeCopiesUnder(t)
 	ctx := t.Context()
 	tenant, root, child, grandchild := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	seed := func(sql string, args ...any) {
@@ -79,7 +79,7 @@ func TestCopiesUnderCountsTheCopiesAlreadyRecorded(t *testing.T) {
 		}
 	}
 
-	if err := runMigrations(ctx, conn, m); err != nil {
+	if err := finishMigrations(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
 	seed(sqlSetSession, pgschema.SettingAllTenants, pgschema.SettingAllTenantsOn)
@@ -101,7 +101,7 @@ const migrationDeadline = 30 * time.Second
 // records, does not keep the count from finishing: it counts its copies
 // once.
 func TestCopiesUnderEndsOnAParentWrittenByHand(t *testing.T) {
-	conn, m := beforeCopiesUnder(t)
+	conn, _ := beforeCopiesUnder(t)
 	ctx, cancel := context.WithTimeout(t.Context(), migrationDeadline)
 	defer cancel()
 	tenant, looped := uuid.New(), uuid.New()
@@ -118,7 +118,7 @@ func TestCopiesUnderEndsOnAParentWrittenByHand(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := runMigrations(ctx, conn, m); err != nil {
+	if err := finishMigrations(ctx, conn); err != nil {
 		t.Fatalf("the migration over a capability that is its own parent: %v", err)
 	}
 	if _, err := conn.Exec(ctx, sqlSetSession, pgschema.SettingAllTenants, pgschema.SettingAllTenantsOn); err != nil {

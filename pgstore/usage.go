@@ -15,7 +15,6 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/meter"
@@ -156,12 +155,12 @@ const (
 	sqlInsertRefund = `
 INSERT INTO limes.refunds (id, charge_id, tenant_id, amount, remaining, refunded, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7)`
-
-	// constraintRefundKey is limes.refunds' primary key, which a refund
-	// recorded under the id of another tenant's refund, hidden from the
-	// call by row-level security, violates.
-	constraintRefundKey = "refunds_pkey"
 )
+
+// refundKey is limes.refunds' primary key, which a refund recorded under
+// the id of another tenant's refund, hidden from the call by row-level
+// security, violates.
+var refundKey = uniqueKey{table: "refunds", constraint: "refunds_pkey"}
 
 // priorRefund is the refund on record under a Refund's RefundID, when
 // found.
@@ -204,13 +203,13 @@ func (p priorRefund) answer(req meter.RefundRequest, receipt meter.RefundReceipt
 }
 
 // refundKeyConflict is err, the error of a write that recorded a keyed
-// refund, as ErrRefundConflict when the refund's id is another tenant's.
+// refund, as ErrRefundConflict when the refund's id is another tenant's: a
+// violation of limes.refunds' own key (keyViolated).
 func refundKeyConflict(err error, id uuid.UUID) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation && pgErr.ConstraintName == constraintRefundKey {
-		return fmt.Errorf("%w: %s", meter.ErrRefundConflict, id)
+	if !keyViolated(err, refundKey) {
+		return err
 	}
-	return err
+	return fmt.Errorf("%w: %s", meter.ErrRefundConflict, id)
 }
 
 // refundAmount is what req gives back of the charge e: all that is left of
@@ -259,7 +258,7 @@ func (s *UsageStore) refund(ctx context.Context, tx pgx.Tx, c *counters, e ledge
 		}
 	}
 	refunded := heldStmt{sql: sqlRefunded, args: []any{e.ID, int64(amount)}}
-	return c.writeThenCall(ctx, tx, s.clock(), refundTenant, true, e.ID.String(), call, append([]heldStmt{refunded}, then...))
+	return c.writeThenCall(ctx, tx, s.clock(), refundTenant, true, call, append([]heldStmt{refunded}, then...))
 }
 
 const sqlRefunded = `UPDATE limes.charges SET refunded = refunded + $2 WHERE id = $1`
@@ -313,7 +312,7 @@ func (s *UsageStore) GetReservation(ctx context.Context, reservationID uuid.UUID
 const sqlListHolds = `
 SELECT ` + sqlHoldColumns + ` FROM limes.reservations
 WHERE capability_id = $1
-  AND ($2::timestamptz IS NULL OR (expires_at, id) > ($2, $3))
+  AND ($2::pg_catalog.timestamptz IS NULL OR (expires_at, id) > ($2, $3))
 ORDER BY expires_at, id
 LIMIT $4`
 
@@ -321,7 +320,7 @@ LIMIT $4`
 const sqlListTenantHolds = `
 SELECT ` + sqlHoldColumns + ` FROM limes.reservations
 WHERE tenant_id = $1
-  AND ($2::timestamptz IS NULL OR (expires_at, id) > ($2, $3))
+  AND ($2::pg_catalog.timestamptz IS NULL OR (expires_at, id) > ($2, $3))
 ORDER BY expires_at, id
 LIMIT $4`
 
@@ -811,12 +810,12 @@ WITH ranked AS (
 ), place AS (
     SELECT $4::int AS class,
         CASE WHEN $4::int = 1 THEN div($5::bigint::numeric * $9::numeric, $6::bigint) ELSE 0 END AS utilization,
-        $7::uuid AS tenant_id
+        $7::pg_catalog.uuid AS tenant_id
 )
 SELECT r.tenant_id, r.ceiling_max, r.ceiling_unlimited, r.spent, r.reserved, r.unit_code,
        r.period_start, r.period_end, r.updated_at, r.resource_version, r.period
 FROM ranked r, place p
-WHERE CASE $1::text
+WHERE CASE $1::pg_catalog.text
         WHEN '` + keepEvery + `' THEN true
         WHEN '` + keepUnlimited + `' THEN r.class = 2
         WHEN '` + keepAtOrPast + `' THEN r.class = 0 OR (r.class = 1 AND r.spent::numeric * $3::numeric >= $2::numeric * r.ceiling_max)
@@ -981,7 +980,7 @@ const (
 SELECT ` + sqlHoldColumns + ` FROM limes.reservations
 WHERE id IN (
     SELECT id FROM limes.reservations
-    WHERE expires_at <= coalesce($1::timestamptz, now())
+    WHERE expires_at <= coalesce($1::pg_catalog.timestamptz, now())
     ORDER BY expires_at, id
     LIMIT $2)
 ORDER BY id

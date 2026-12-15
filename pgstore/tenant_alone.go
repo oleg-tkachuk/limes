@@ -56,8 +56,8 @@ WITH holder AS (
     CROSS JOIN (SELECT ` + tenantLockKey + ` AS key) k
     WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
       AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
-      AND l.classid = ((k.key >> 32) & ` + lockKeyHalfSQL + `)::oid
-      AND l.objid = (k.key & ` + lockKeyHalfSQL + `)::oid
+      AND l.classid = ((k.key >> 32) & ` + lockKeyHalfSQL + `)::pg_catalog.oid
+      AND l.objid = (k.key & ` + lockKeyHalfSQL + `)::pg_catalog.oid
 )
 SELECT (SELECT count(*) FROM holder)::int,
        (EXTRACT(epoch FROM pg_catalog.clock_timestamp() - o.xact_start) * 1e6)::bigint,

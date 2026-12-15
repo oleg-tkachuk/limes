@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lestrrat-go/jwx/v4/jwt"
+
 	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/exchange"
 )
@@ -49,5 +51,33 @@ func TestVerifierRefusesASkewItCannotTake(t *testing.T) {
 		if _, err := New(cfg); !errors.Is(err, limes.ErrInvalidConfig) {
 			t.Errorf("%s: err = %v, want ErrInvalidConfig", name, err)
 		}
+	}
+}
+
+// globalTruncation is a truncation of the clock jwx may be set to for the
+// whole process: an hour, so a token issued minutes ahead compares as
+// issued now.
+const globalTruncation = time.Hour
+
+// A token's times are compared to the instant, whatever truncation another
+// package sets jwx to for the whole process.
+func TestVerifierIgnoresAGlobalTruncation(t *testing.T) {
+	if err := jwt.Settings(jwt.WithTruncation(globalTruncation)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := jwt.Settings(jwt.WithTruncation(0)); err != nil {
+			t.Error(err)
+		}
+	})
+	p := newIDP(t)
+	// Issued past the skew from now, but within the hour testNow starts.
+	ahead := testNow.Add(limes.DefaultLeeway + time.Minute)
+	token := p.sign(t, TypeAccessToken, with(accessClaims(), map[string]any{
+		claimIssuedAt: ahead.Unix(), claimExpiry: ahead.Add(time.Hour).Unix(),
+	}))
+	v := newVerifier(t, Config{Issuer: idpIssuer, Keys: staticKeys(t, p.keys), Now: clock})
+	if _, err := v.VerifySubject(t.Context(), token); !errors.Is(err, exchange.ErrInvalidGrant) {
+		t.Errorf("err = %v, want ErrInvalidGrant", err)
 	}
 }

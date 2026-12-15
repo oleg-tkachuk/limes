@@ -5,7 +5,7 @@ module github.com/oleg-tkachuk/limes/biscuit
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 // The replace builds this module against the limes of the same commit, which
 // is what CI tests; a consumer of this module, whose build ignores the
@@ -14,8 +14,8 @@ replace github.com/oleg-tkachuk/limes => ../
 
 require (
 	github.com/eclipse-biscuit/biscuit-go/v2 v2.2.2
-	github.com/oleg-tkachuk/limes v0.185.0
+	github.com/oleg-tkachuk/limes v0.188.0
 	google.golang.org/protobuf v1.36.12
 )
 
-require golang.org/x/text v0.43.0 // indirect
+require golang.org/x/text v0.44.0 // indirect

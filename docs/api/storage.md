@@ -8,9 +8,9 @@ The store contracts and the stores limes ships: in memory and PostgreSQL. Part o
 |---|---|
 | [`github.com/oleg-tkachuk/limes`](#limes) | 45 declarations |
 | [`github.com/oleg-tkachuk/limes/memstore`](#memstore) | 6 declarations |
-| [`github.com/oleg-tkachuk/limes/pgstore`](#pgstore) | 34 declarations |
+| [`github.com/oleg-tkachuk/limes/pgstore`](#pgstore) | 35 declarations |
 | [`github.com/oleg-tkachuk/limes/pgstore/migrate`](#migrate) | 6 declarations |
-| [`github.com/oleg-tkachuk/limes/pgstore/migrate/ddl`](#ddl) | 7 declarations |
+| [`github.com/oleg-tkachuk/limes/pgstore/migrate/ddl`](#ddl) | 8 declarations |
 
 <a id="limes"></a>
 
@@ -1896,7 +1896,7 @@ ErrChargeTransaction is a callback — onCharged, onBumped, onRefunded — commi
 var ErrRuntimeRole = fmt.Errorf("%w: pgstore: the store is served by a role row-level security does not hold", limes.ErrInvalidConfig)
 ```
 
-ErrRuntimeRole is CheckSchema finding the store served by a role row-level security does not hold to its tenant: a superuser or a role with BYPASSRLS, which it never binds, or an owner of the schema or of anything in it, which may turn it off or replace what enforces it — that role itself, or one it can act as (SET ROLE) or inherits from. The owner migrates; a role that owns nothing serves (migrate.Options.RuntimeRoles).
+ErrRuntimeRole is CheckSchema finding the store served by a role row-level security does not hold to its tenant: a superuser or a role with BYPASSRLS, which it never binds, or an owner of the schema or of anything in it, which may turn it off or replace what enforces it — that role itself, or one it can act as (SET ROLE) or inherits from. It refuses so too the database's owner and a member of pg\_maintain, which row-level security holds but which may lock any store table with no grant on it, stalling migrations and calls, and a member of pg\_write\_all\_data, which may write the version table with no grant on it. The owner migrates; a role that owns nothing serves (migrate.Options.RuntimeRoles).
 
 <sub>[pgstore/checkschema.go](../../pgstore/checkschema.go)</sub>
 <a id="pgstore.ErrSchemaMismatch"></a>
@@ -1910,6 +1910,17 @@ var ErrSchemaMismatch = fmt.Errorf("%w: pgstore: schema version mismatch", limes
 ErrSchemaMismatch is CheckSchema finding a schema at another version than the one this version of the package queries: behind it, migrate.Run has not run; ahead of it, a later version of the package migrated.
 
 <sub>[pgstore/checkschema.go](../../pgstore/checkschema.go)</sub>
+<a id="pgstore.ErrSchemaRefused"></a>
+
+### pgstore.ErrSchemaRefused
+
+```go
+var ErrSchemaRefused = fmt.Errorf("%w: pgstore: the store is not as migrate.Run leaves it", limes.ErrInvalidConfig)
+```
+
+ErrSchemaRefused is CheckSchema finding a store that migrate.Run refuses: a version table holding no version or more than one, or whose version column is of a type other than int4 or a domain over it (ReadSchemaVersion returns it too), not as Setup made it (pgschema.VersionTableShape), or a table or sequence of the store left unlogged, which crash recovery or a failover empties.
+
+<sub>[pgstore/checkschema.go](../../pgstore/checkschema.go)</sub>
 <a id="pgstore.CheckSchema"></a>
 
 ### pgstore.CheckSchema
@@ -1918,7 +1929,7 @@ ErrSchemaMismatch is CheckSchema finding a schema at another version than the on
 func CheckSchema(ctx context.Context, db DB) error
 ```
 
-CheckSchema is a readiness check for the stores over db. It returns ErrSchemaMismatch when the schema is not at the version this package queries — a store over it would fail on a table or column it expects — and ErrRuntimeRole when db is served by a role row-level security does not hold to its tenant, so a store over it would isolate no tenant. A deployment with one role for migrating and serving is refused so, on purpose and with no option to pass: create a role that owns nothing, grant it with migrate.Options.RuntimeRoles and serve as it (docs/guide.md, "Migrations").
+CheckSchema is a readiness check for the stores over db. It returns ErrSchemaMismatch when the schema is not at the version this package queries — a store over it would fail on a table or column it expects — ErrSchemaRefused when it is, but migrate.Run would refuse it, and ErrRuntimeRole when db is served by a role row-level security does not hold to its tenant, so a store over it would isolate no tenant, or by one that may lock any of its tables, or write its version, with no grant (ErrRuntimeRole). A deployment with one role for migrating and serving is refused so, on purpose and with no option to pass: create a role that owns nothing, grant it with migrate.Options.RuntimeRoles and serve as it (docs/guide.md, "Migrations").
 
 <sub>[pgstore/checkschema.go](../../pgstore/checkschema.go)</sub>
 <a id="pgstore.CheckSchemaScope"></a>
@@ -1977,7 +1988,7 @@ TxFrom returns the transaction a charge, a bump or a refund commits on, from the
 
 The call's writes are in it already — a charge's ledger row, a bump's counters and, under an ExternalRef, its limes.bumps row, a refund's refunded amount on the charge and, under a RefundID, its limes.refunds row — and its locks held: every counter on the chain and, but for a bump, the tenant's aggregate, which every other charge of the tenant waits for until the callback returns and the store commits. The callback keeps to statements on this database, and short ones; a network call there holds the tenant's charges for as long.
 
-The transaction is the callback's while it runs, and no longer: once it returns, every call on it, from any goroutine, fails with pgx.ErrTxClosed, and a call still running then is waited for before the store commits. It takes one call at a time, as a pgx.Tx does, and so it takes the reads of the rows and batch results it hands out: a call made while another runs is refused with ErrChargeTransaction, never waited for, as pgx refuses a busy connection. That holds for a call from another goroutine, and for one from code the running call runs — a batch's QueuedQuery callback, a sql.Scanner, a driver.Valuer, a pgx.CopyFromSource — which would otherwise wait on itself with the tenant's locks held. Rows and batch results still open when the callback returns are closed then, and read no further. A callback that returns under another role than it found has the call refused with ErrChargeTransaction and rolled back, the role with it: the store's statements after it would run under that role, and a SET ROLE, committed, would outlast the call on the pooled connection. That holds for SET LOCAL ROLE as for SET ROLE; a callback that sets a role for its own statements sets it back before it returns. One that sets it where no ROLLBACK reaches — around a COMMIT or ROLLBACK of its own — has the connection closed rather than given back under that role; on a Config.DB that is a \*pgx.Conn the store is then store\_unavailable until the caller connects again. A DB of your own that begins transactions itself (DB) gives its connections back as it does. A deadlock the callback meets on a connection of its own and returns fails the call; only one of the call's own transaction runs it again. Commit and Rollback return ErrChargeTransaction; a savepoint (Begin) is the callback's to end. Conn is nil, as the connection is the store's, and a call whose transaction the callback ended with SQL of its own — COMMIT, ROLLBACK, or either followed by BEGIN — is refused with ErrChargeTransaction and meter.ErrOutcomeUnknown: the call's writes went before the callback, so that COMMIT committed them, and that ROLLBACK undid them. That holds whether the callback returns an error or nil, with the cancellation of the call's context too, and when the transaction it began after a COMMIT of its own is left failed; such a call is never run again. A statement that fails in the call's own transaction committed nothing: the call fails with the callback's error alone.
+The transaction is the callback's while it runs, and no longer: once it returns, every call on it, from any goroutine, fails with pgx.ErrTxClosed, and a call still running then is waited for before the store commits. It takes one call at a time, as a pgx.Tx does, and so it takes the reads of the rows and batch results it hands out: a call made while another runs is refused with ErrChargeTransaction, never waited for, as pgx refuses a busy connection. That holds for a call from another goroutine, and for one from code the running call runs — a batch's QueuedQuery callback, a sql.Scanner, a driver.Valuer, a pgx.CopyFromSource — which would otherwise wait on itself with the tenant's locks held. Rows and batch results still open when the callback returns are closed then, and read no further. A callback that returns under another role than it found has the call refused with ErrChargeTransaction and rolled back, the role with it: the store's statements after it would run under that role, and a SET ROLE, committed, would outlast the call on the pooled connection. That holds for SET LOCAL ROLE as for SET ROLE; a callback that sets a role for its own statements sets it back before it returns. A session role hidden behind SET LOCAL ROLE outlasts no call either: a lent connection is closed, and on a DB of your own the session's role is set back to none, any role the transaction began with kept for the transaction alone: a connection of a DB of your own carries no session role past a call whose callback ran. One that sets it where no ROLLBACK reaches — around a COMMIT or ROLLBACK of its own — has the connection closed rather than given back under that role; on a Config.DB that is a \*pgx.Conn the store is then store\_unavailable until the caller connects again. A DB of your own that begins transactions itself (DB) gives its connections back as it does. A deadlock the callback meets on a connection of its own and returns fails the call; only one of the call's own transaction runs it again. Commit and Rollback return ErrChargeTransaction; a savepoint (Begin) is the callback's to end. Conn is nil, as the connection is the store's, and a call whose transaction the callback ended with SQL of its own — COMMIT, ROLLBACK, or either followed by BEGIN — is refused with ErrChargeTransaction and meter.ErrOutcomeUnknown: the call's writes went before the callback, so that COMMIT committed them, and that ROLLBACK undid them. That holds whether the callback returns an error or nil, with the cancellation of the call's context too, and when the transaction it began after a COMMIT or ROLLBACK of its own is left failed; such a call is never run again, and its connection is closed rather than given back. A statement that fails in the call's own transaction committed nothing: the call fails with the callback's error alone.
 
 <sub>[pgstore/tx.go](../../pgstore/tx.go)</sub>
 <a id="pgstore.WithAllTenants"></a>
@@ -2389,8 +2400,14 @@ type RevocationWatcher struct {
 	// Caches are the caches cleared.
 	Caches []Clearer
 	// OnError, when set, hears each failure the watcher recovers from by
-	// connecting again.
+	// connecting again, after Logger has logged it.
 	OnError func(error)
+	// Logger logs the watcher's life: that it starts, each time it listens
+	// — at start and again after a failure, with how many attempts failed
+	// since it last listened — each failure with the wait before it
+	// connects again, and that it stops. A consumer that also logs in
+	// OnError logs each failure twice. Nil: slog.Default().
+	Logger *slog.Logger
 	// Heartbeat is how long the watcher waits for a notification before it
 	// pings the connection, with as long again for the answer: a ping that
 	// fails or does not come back ends the connection as a lost one does,
@@ -2457,7 +2474,7 @@ SchemaVersion is the schema's version as the database has it and as this version
 func ReadSchemaVersion(ctx context.Context, db DB) (SchemaVersion, error)
 ```
 
-ReadSchemaVersion reads the schema's version. It needs only SELECT on the version table, which pgstore/migrate grants each runtime role.
+ReadSchemaVersion reads the schema's version. It needs only SELECT on the version table, which pgstore/migrate grants each runtime role. A version table holding no version, or more than one, or a version column of a type other than int4 or a domain over it, which migrate.Run refuses unread, is ErrSchemaRefused; such a column is not read.
 
 <sub>[pgstore/checkschema.go](../../pgstore/checkschema.go)</sub>
 <a id="pgstore.Store"></a>
@@ -3018,19 +3035,19 @@ SettleLease implements meter.Leaser, in one transaction scoped to the subject's 
 
 `import "github.com/oleg-tkachuk/limes/pgstore/migrate"`
 
-Package migrate creates and upgrades the schema pgstore's stores query. Only a migration job imports it: it carries the migrations and runs them with github.com/jackc/tern, which a binary that only serves never links.
+Package migrate creates and upgrades the schema pgstore's stores query. Only a migration job imports it: it carries the migrations and runs them, which a binary that only serves never links.
 
-Run migrates a database itself. A consumer with a migration tool of its own applies Steps and Grants with that tool instead, from pgstore/migrate/ddl, which holds them without tern.
+Run migrates a database itself. A consumer with a migration tool of its own applies Steps and Grants with that tool instead, from pgstore/migrate/ddl, which holds them alone.
 
 <a id="migrate.ErrSchemaOwner"></a>
 
 ### migrate.ErrSchemaOwner
 
 ```go
-var ErrSchemaOwner = fmt.Errorf("%w: migrate: the schema belongs to another role", limes.ErrInvalidConfig)
+var ErrSchemaOwner = fmt.Errorf("%w: migrate: the store's schema is another role's, or not as Setup made it", limes.ErrInvalidConfig)
 ```
 
-ErrSchemaOwner is Run finding the store's schema owned by another role than the one it runs as.
+ErrSchemaOwner is Run finding the store's schema or its version table owned by another role than the one it runs as, or the version table not as Setup made it: in its shape, or in what other roles hold on it.
 
 <sub>[pgstore/migrate/migrate.go](../../pgstore/migrate/migrate.go)</sub>
 <a id="migrate.Grants"></a>
@@ -3052,11 +3069,13 @@ Grants are the statements that give each runtime role what the stores need of th
 func Run(ctx context.Context, conn *pgx.Conn, opts Options) error
 ```
 
-Run brings the store's schema up to the one this version of the package queries, running each migration not yet applied in order, then grants the runtime roles opts names. It refuses a nil conn with limes.ErrInvalidRequest, and a schema of its name owned by another role with ErrSchemaOwner. Run it before the stores serve, as the role that owns the schema, and before any migration of the consumer's that refers to its tables.
+Run brings the store's schema up to the one this version of the package queries, running each migration not yet applied in order, then grants the runtime roles opts names. It refuses a nil conn with limes.ErrInvalidRequest, and a schema of its name owned by another role with ErrSchemaOwner, as it does a version table another role owns, or one that is not as Setup made it (a policy, trigger, rule, constraint, default, index, statistics object or child table on it, another table's foreign key referencing it, a type it is a typed table of, unlogged, or a privilege other than SELECT another role holds on it): their code would run as the role migrating, or another role could change or remove the version. An empty version table beside a built store is a lost version, and Run refuses it rather than run every migration again. Run it before the stores serve, as the role that owns the schema and its tables, and before any migration of the consumer's that refers to its tables. ALTER SCHEMA ... OWNER TO leaves each table with its old owner; REASSIGN OWNED BY gives the new role both.
 
-It holds a session advisory lock while it migrates, so replicas starting together migrate once. The lock is the one every migration run by github.com/jackc/tern takes; it is reentrant within one session, so a consumer migrating with tern runs Run on the connection its own run holds, never on a second one, which would wait on that run for ever. A consumer with another migration tool runs Run before it, or applies Steps with that tool instead.
+It holds a session advisory lock while it migrates, so replicas starting together migrate once, and creates nothing before it holds it. The lock is the one every migration run by github.com/jackc/tern takes, as earlier versions of Run did. Run asks for it again after a pause rather than waiting on it in a statement, which would hold a snapshot that a concurrent index build under the lock waits on: the two would deadlock. It is reentrant within one session, so a consumer migrating with tern runs Run on the connection its own run holds, never on a second one, which would wait on that run for ever. A consumer with another migration tool runs Run before it, or applies Steps with that tool instead.
 
-Migration 014, which pgstore v0.31.0 brought, now builds its three indexes CONCURRENTLY, outside a transaction, holding no writes, as every later migration that indexes an existing table does, so a Run at startup holds none. Its first form, in v0.31.0 and the releases up to the one that changed it, built them with a plain CREATE INDEX, which held writes to limes.capabilities and limes.revocations for some seconds on a million records; a store that ran that one has the indexes, and tern does not run 014 there again.
+Run applies Steps as a tool does, its session's search path pinned to the catalog from its first statement to its last and its own path put back after, so no function, operator or type a role creates on the owner's path, whatever sets it — the session, the role, the database — stands in for the catalog's in a migration, in the version record or in the lock. It reads the version before the lock only from a table of its own schema whose column is the catalog's int4, and refuses, with limes.ErrInvalidConfig, a version column of any other type than that or a domain over it, unread: reading or converting it would run that type's own code as the role migrating. It refuses too, with limes.ErrInvalidConfig and the name of each, a table or sequence of the store left unlogged, on every run, a store already migrated included: crash recovery and a failover empty one, and an emptied revocation table verifies again what was revoked. It waits for the version table's lock no longer than pgschema.VersionLockTimeout, nor reads the version waiting longer, and refuses, with limes.ErrInvalidConfig, a table another session holds past it. It waits for the migration lock until ctx ends, and then names the sessions holding it — any role that can connect can take it — and any prepared transaction holding it with no session, which holds it until its owner or a superuser runs ROLLBACK PREPARED on it.
+
+Migration 014, which pgstore v0.31.0 brought, now builds its three indexes CONCURRENTLY, outside a transaction, holding no writes, as every later migration that indexes an existing table does, so a Run at startup holds none. Its first form, in v0.31.0 and the releases up to the one that changed it, built them with a plain CREATE INDEX, which held writes to limes.capabilities and limes.revocations for some seconds on a million records; a store that ran that one has the indexes, and Run does not run 014 there again.
 
 Migration 015 adds limes.capabilities.revoked, the flag ListRecords and CountRecords read: a change of the catalog, which rewrites no row and holds the table only for that moment. 016 then marks the records revoked before it, taking only their rows, and 017 builds its indexes CONCURRENTLY.
 
@@ -3093,6 +3112,9 @@ type Options struct {
 	// which no other role has — USAGE on its sequences, and the same on
 	// every table and sequence a later migration creates (ddl.Grants). An
 	// empty name, or "public" in any case, is refused (ddl.CheckRuntimeRoles). Granting is idempotent, so each Run grants again.
+	// Under the migration lock, before it checks the version table, Run
+	// takes back what they hold on it but SELECT (ddl.VersionGrants), so a
+	// write granted to one of them before an upgrade is not refused.
 	// Empty: Run grants nothing, and the roles are the consumer's to grant
 	// (Grants).
 	RuntimeRoles []string
@@ -3108,13 +3130,13 @@ Options configures Run.
 
 ```go
 type Step struct {
-	// Version is the schema's version once the step has run: tern's
-	// numbering, from one without a gap.
+	// Version is the schema's version once the step has run, numbered from
+	// one without a gap.
 	Version int
 	// Name is the migration's file name, such as "001_records.sql".
 	Name string
-	// Migration is the migration's SQL as tern renders and Run runs it.
-	// Apply SQL or Statements rather than this.
+	// Migration is the migration's SQL as its file holds it. Apply SQL or
+	// Statements rather than this.
 	Migration string
 	// InTransaction says how to run the step: SQL as one transaction of its
 	// own; or, when false, Statements a statement at a time outside any
@@ -3123,7 +3145,7 @@ type Step struct {
 }
 ```
 
-Step is one migration as a consumer's own migration tool applies it, as ddl.Step is, which a program that vendors the SQL imports without tern.
+Step is one migration as a consumer's own migration tool applies it, as ddl.Step is, which a program that vendors the SQL imports alone.
 
 <sub>[pgstore/migrate/migrate.go](../../pgstore/migrate/migrate.go)</sub>
 <a id="migrate.Steps"></a>
@@ -3134,7 +3156,7 @@ Step is one migration as a consumer's own migration tool applies it, as ddl.Step
 func Steps() ([]Step, error)
 ```
 
-Steps are the migrations Run runs, in order, for a consumer's own migration tool to apply: ddl.Steps, the same migrations tern loads.
+Steps are the migrations Run runs, in order, for a consumer's own migration tool to apply: ddl.Steps.
 
 <sub>[pgstore/migrate/migrate.go](../../pgstore/migrate/migrate.go)</sub>
 <a id="migrate.Step.SQL"></a>
@@ -3200,7 +3222,7 @@ CheckRuntimeRoles refuses, with an error matching limes.ErrInvalidConfig, a runt
 func Files() fs.FS
 ```
 
-Files are the migrations as files, under MigrationsDir: for a tool that reads a directory, and for pgstore/migrate's tern.
+Files are the migrations as files, under MigrationsDir: for a tool that reads a directory, and for pgstore/migrate.
 
 <sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>
 <a id="ddl.Grants"></a>
@@ -3222,7 +3244,7 @@ Grants are the statements that give each runtime role what the stores need of th
 func Setup() string
 ```
 
-Setup is the SQL a consumer's tool runs once, before the first Step: it creates the schema and the version table at version 0. Run it as the role that owns the schema and applies the steps.
+Setup is the SQL a consumer's tool runs once, before the first Step: it creates the schema and the version table at version 0, takes back every privilege but SELECT that the running role's default privileges give another role on a version table it creates, and refuses a version column of a type other than the catalog's int4 or a domain over it, as every Step does first. Run it as the role that owns the schema and applies the steps.
 
 <sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>
 <a id="ddl.Version"></a>
@@ -3236,14 +3258,25 @@ func Version() int
 Version is the last migration's: the version a schema is at once every step has run, and the one pgstore.CheckSchema expects. A vendored copy that a newer pgstore outgrew is behind it. A function, not a constant, so that a release adding a migration changes the value, not the API.
 
 <sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>
+<a id="ddl.VersionGrants"></a>
+
+### ddl.VersionGrants
+
+```go
+func VersionGrants(roles []string) ([]string, error)
+```
+
+VersionGrants are the statements of Grants that leave each runtime role reads alone of the version table, whatever else it was granted on it before, at the table's level or its column's. Run them in one transaction, as the table's owner. It refuses a name that is not one role (CheckRuntimeRoles).
+
+<sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>
 <a id="ddl.Step"></a>
 
 ### ddl.Step
 
 ```go
 type Step struct {
-	// Version is the schema's version once the step has run: tern's
-	// numbering, from one without a gap.
+	// Version is the schema's version once the step has run, numbered from
+	// one without a gap, as tern numbers a migration.
 	Version int
 	// Name is the migration's file name, such as "001_records.sql".
 	Name string
@@ -3279,7 +3312,7 @@ Steps are the migrations in order, numbered from one without a gap, as tern numb
 func (s Step) SQL() string
 ```
 
-SQL is what a tool applies for a transactional step: the prelude, the migration, then the version record, ending with a statement terminator. For a non-transactional step it is the migration and the record as one text, which a tool that sends one string runs as an implicit transaction; send Statements instead.
+SQL is what a tool applies for a transactional step: the prelude, the version guard, the migration, then the version record, ending with a statement terminator. For a non-transactional step it is the guard, the migration and the record as one text, which a tool that sends one string runs as an implicit transaction; send Statements instead.
 
 <sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>
 <a id="ddl.Step.Statements"></a>
@@ -3290,6 +3323,6 @@ SQL is what a tool applies for a transactional step: the prelude, the migration,
 func (s Step) Statements() []string
 ```
 
-Statements is the step as a tool sends it. A transactional step is SQL alone, run as one transaction. A non-transactional step is each of its statements and then the version record, to send one at a time outside any transaction. Such a migration holds no dollar-quoted body and ends each statement at a line's end, which is what lets it be split here without a parser; a test holds every one to that.
+Statements is the step as a tool sends it. A transactional step is SQL alone, run as one transaction. A non-transactional step is the version guard, each of its statements, then the version record, each one statement, to send one at a time outside any transaction. Such a migration holds no dollar-quoted body and ends each statement at a line's end, which is what lets it be split here without a parser; a test holds every one to that.
 
 <sub>[pgstore/migrate/ddl/ddl.go](../../pgstore/migrate/ddl/ddl.go)</sub>

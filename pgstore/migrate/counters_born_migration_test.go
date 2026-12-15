@@ -62,7 +62,7 @@ func TestCountersAreBornBeforeTheirCharges(t *testing.T) {
 	exec(sqlSeedUsage, old, tenant)
 	exec(sqlSeedCopy, oldCopy, old, tenant)
 	exec(sqlSeedCharge, oldCharge, old, tenant)
-	if err := runMigrations(ctx, conn, m); err != nil {
+	if err := finishMigrations(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
 	exec(sqlSetSession, pgschema.SettingAllTenants, pgschema.SettingAllTenantsOn)

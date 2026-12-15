@@ -77,7 +77,7 @@ func TestSubjectIssuerFillsTheExchangedRecords(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := runMigrations(ctx, conn, m); err != nil {
+	if err := finishMigrations(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Exec(ctx, sqlSetSession, pgschema.SettingAllTenants, pgschema.SettingAllTenantsOn); err != nil {

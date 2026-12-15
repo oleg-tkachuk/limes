@@ -103,7 +103,9 @@ type HandlerConfig struct {
 	// ErrUnauthorizedClient refuses an authenticated client that may not
 	// exchange: 400 unauthorized_client. One that is or wraps ErrServerError
 	// is the server's failure: 500 server_error, the error logged at ERROR
-	// and kept out of the body, so name the client in it. Any other error
+	// and kept out of the body, so name the client in it. One that wraps
+	// dpop.ErrReplayQuota is a client past its share of a replay cache, as
+	// exchange/clientauth returns: 429 temporarily_unavailable. Any other error
 	// refuses the client as not authenticated, ErrInvalidClient:
 	// invalid_client, 401 with a challenge in the scheme of its
 	// Authorization header, or 400 when it sent none (mTLS, a client
@@ -466,6 +468,11 @@ func authenticate(authenticate func(*http.Request) (Client, error), r *http.Requ
 		return client, nil
 	case errors.Is(err, ErrUnauthorizedClient), errors.Is(err, ErrServerError):
 		return Client{}, err
+	case errors.Is(err, dpop.ErrReplayQuota):
+		// A client past its share of the replay cache, by the assertion it
+		// authenticated with: authenticated, but asked to retry later, not
+		// told its credentials are wrong.
+		return Client{}, err
 	}
 	return Client{}, errs.Errorf("%w: %w", ErrInvalidClient, err)
 }
@@ -483,6 +490,11 @@ func logRefusal(r *http.Request, log *slog.Logger, endpoint string, err error) {
 // descriptionInvalidClient describes invalid_client, at either endpoint.
 const descriptionInvalidClient = "The client could not be authenticated."
 
+// descriptionTemporarilyUnavailable describes a client past its share of
+// the replay cache, at either endpoint: by its DPoP proofs or its client
+// assertions, whichever filled it.
+const descriptionTemporarilyUnavailable = "Too many requests from this client; retry later."
+
 // refusals is each refusal's status, code and description, the first
 // matching rule answering.
 var refusals = []struct {
@@ -495,7 +507,7 @@ var refusals = []struct {
 	{dpop.ErrRequired, http.StatusBadRequest, codeInvalidDPoPProof, "A DPoP proof is required."},
 	{dpop.ErrInvalid, http.StatusBadRequest, codeInvalidDPoPProof, "The DPoP proof is invalid."},
 	{dpop.ErrReplayed, http.StatusBadRequest, codeInvalidDPoPProof, "The DPoP proof was used before."},
-	{dpop.ErrReplayQuota, http.StatusTooManyRequests, codeTemporarilyUnavailable, "Too many DPoP proofs from this client; retry later."},
+	{dpop.ErrReplayQuota, http.StatusTooManyRequests, codeTemporarilyUnavailable, descriptionTemporarilyUnavailable},
 	{ErrUnauthorizedClient, http.StatusBadRequest, codeUnauthorizedClient, "The client may not exchange tokens."},
 	// The status challengeClient answers with, when it has a challenge.
 	{ErrInvalidClient, http.StatusUnauthorized, codeInvalidClient, descriptionInvalidClient},

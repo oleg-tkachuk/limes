@@ -54,7 +54,7 @@ func NewCensus(cfg Config) (*Census, error) {
 const sqlCountRecordsHead = `
 WITH counts AS (
     SELECT
-        CASE WHEN $2::boolean THEN c.tenant_id ELSE '00000000-0000-0000-0000-000000000000'::uuid END AS tenant_id,
+        CASE WHEN $2::boolean THEN c.tenant_id ELSE '00000000-0000-0000-0000-000000000000'::pg_catalog.uuid END AS tenant_id,
         CASE WHEN $3::boolean THEN c.principal_type ELSE '' END AS principal_type,
         count(*) AS total,
         count(*) FILTER (WHERE NOT c.revoked AND c.expires_at > $4) AS active,
@@ -71,7 +71,7 @@ const sqlCountRecordsTail = `
 SELECT tenant_id, principal_type, total, active, expired, revoked, delegated, expiring_soon
 FROM counts
 WHERE NOT $6::boolean
-   OR (tenant_id, principal_type COLLATE "C") > ($7::uuid, $8::text COLLATE "C")
+   OR (tenant_id, principal_type COLLATE "C") > ($7::pg_catalog.uuid, $8::pg_catalog.text COLLATE "C")
 ORDER BY counts.tenant_id, counts.principal_type COLLATE "C"
 LIMIT $9`
 
@@ -164,7 +164,7 @@ func countSQL(req limes.CountRecordsRequest, args []any) (string, []any) {
 	w.q.WriteString(sqlCountRecordsHead)
 	if req.AllTenants {
 		// $1 is NULL then, and named still, so its type is known.
-		w.q.WriteString("\n      AND $1::uuid IS NULL")
+		w.q.WriteString("\n      AND $1::pg_catalog.uuid IS NULL")
 	} else {
 		w.q.WriteString("\n      AND c.tenant_id = $1")
 	}
@@ -241,7 +241,7 @@ WHERE c.tenant_id = $1`
 // order, the filters applied on the way, rather than every tenant's rows
 // sorted; no index leads with a filter but the tenant.
 var sqlListEveryTenantsRecords = sqlRecordListing + `
-WHERE $1::uuid IS NULL`
+WHERE $1::pg_catalog.uuid IS NULL`
 
 // sqlRecordListing is a record listing's columns, from capabilities c and
 // its own revocation entry, its disposition at $2, and for a record revoked

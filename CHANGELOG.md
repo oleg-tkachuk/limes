@@ -2,6 +2,18 @@
 
 Every release of the limes module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.188.0](https://github.com/oleg-tkachuk/limes/compare/v0.187.2...v0.188.0) (2026-12-14)
+
+### Features
+
+* **httpauth:** authorize every request to an http.Handler ([d2e9d4f](https://github.com/oleg-tkachuk/limes/commit/d2e9d4fca4ae7e2d9c64f12a9a908a6d76af04b4))
+
+## [0.187.2](https://github.com/oleg-tkachuk/limes/compare/v0.187.1...v0.187.2) (2026-12-03)
+
+### Bug Fixes
+
+* **clientauth:** refuse a duplicate algorithm or an overflowing MaxAge ([bbbdbe4](https://github.com/oleg-tkachuk/limes/commit/bbbdbe47d4a173551435b226270a8596bf75f563))
+
 ## [0.187.1](https://github.com/oleg-tkachuk/limes/compare/v0.187.0...v0.187.1) (2026-11-16)
 
 ### Bug Fixes

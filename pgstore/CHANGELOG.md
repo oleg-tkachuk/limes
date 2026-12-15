@@ -2,6 +2,154 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.17](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.16...pgstore%2Fv0.85.17) (2026-12-14)
+
+### Dependencies
+
+* require limes v0.188.0
+
+## [0.85.16](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.15...pgstore%2Fv0.85.16) (2026-12-05)
+
+### Bug Fixes
+
+* **pgstore:** give a version type remedy that runs no cast of the column's type ([498d71f](https://github.com/oleg-tkachuk/limes/commit/498d71f400bb153e3b201c20a94a13edc6e0e033))
+* **pgstore:** name a prepared lock holder first and count the holders left out ([d767b06](https://github.com/oleg-tkachuk/limes/commit/d767b06598105c39145eb387a420162c567f8d34))
+* **pgstore:** name version table grantees in databases outside UTF8 ([3847903](https://github.com/oleg-tkachuk/limes/commit/3847903595199bb9054facb1feef0ceff6679d05))
+* **pgstore:** refuse a login serving as a runtime group that writes every table ([ce04f1a](https://github.com/oleg-tkachuk/limes/commit/ce04f1a398f3b009da9db18f1018430325719d97))
+
+## [0.85.15](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.14...pgstore%2Fv0.85.15) (2026-12-03)
+
+### Bug Fixes
+
+* **pgstore:** escape what could disguise a grantee name in a refusal ([9bcfe1e](https://github.com/oleg-tkachuk/limes/commit/9bcfe1ef408b3a2eb70e661a138d9c21db0ca53a))
+
+## [0.85.14](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.13...pgstore%2Fv0.85.14) (2026-12-03)
+
+### Bug Fixes
+
+* **pgstore:** bound the wait to take back the runtime roles' writes ([a3af133](https://github.com/oleg-tkachuk/limes/commit/a3af1330ba0af8184c9a11046eb1e7762379d86d))
+* **pgstore:** name a prepared transaction holding the migration lock ([60c8169](https://github.com/oleg-tkachuk/limes/commit/60c81690ea21b2268809b2843acae73d4548e0c6))
+* **pgstore:** qualify the record Setup reads the version table's grants into ([2655d19](https://github.com/oleg-tkachuk/limes/commit/2655d1902e727ab7e741013f5b8be542319041c3))
+* **pgstore:** refuse a runtime role that writes every table through pg_write_all_data ([e196597](https://github.com/oleg-tkachuk/limes/commit/e196597b2968e20aa93465624635c71b856760bc))
+* **pgstore:** refuse in CheckSchema a version column of a type Run refuses ([d5d6bc6](https://github.com/oleg-tkachuk/limes/commit/d5d6bc6efdedc56e03d6bd0a2bd989d321e6a7a7))
+
+## [0.85.13](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.12...pgstore%2Fv0.85.13) (2026-12-03)
+
+### Bug Fixes
+
+* **pgstore:** refuse in CheckSchema a runtime role that can lock any store table ([5f24210](https://github.com/oleg-tkachuk/limes/commit/5f2421065d643a64001997888076f4571a9f2773))
+
+### Dependencies
+
+* require limes v0.187.2
+
+## [0.85.12](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.11...pgstore%2Fv0.85.12) (2026-12-02)
+
+### Bug Fixes
+
+* **pgstore:** count a version as lost only beside the store's own first table ([903dad8](https://github.com/oleg-tkachuk/limes/commit/903dad8025d2ac5ffbc88602700a6da5950816c7))
+* **pgstore:** name the grantees a refusal of the version table counts ([726b85f](https://github.com/oleg-tkachuk/limes/commit/726b85fa7f43566a738332cf99b2f987f5c45292))
+* **pgstore:** refuse a version table holding no version or several ([8d4fb5a](https://github.com/oleg-tkachuk/limes/commit/8d4fb5a274d8d57864c00b802176c652a8b1b7f9))
+* **pgstore:** refuse a version table without its primary key as replica identity ([e76332c](https://github.com/oleg-tkachuk/limes/commit/e76332c6cb2d2310a5e8da9e381e84f7e76aa61d))
+* **pgstore:** refuse in CheckSchema a store that Run would refuse ([c8fe96f](https://github.com/oleg-tkachuk/limes/commit/c8fe96fdeb1b670dac15a7dddc370221fb41a111))
+
+## [0.85.11](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.10...pgstore%2Fv0.85.11) (2026-12-02)
+
+### Bug Fixes
+
+* **pgstore:** bound Run's reads of the version and name every LM005 holder ([ea3cc83](https://github.com/oleg-tkachuk/limes/commit/ea3cc832a7d1d8ffda8b266aa4b708d0f49e3ea6))
+* **pgstore:** name the sessions holding the migration lock when a run gives up ([f5d4a31](https://github.com/oleg-tkachuk/limes/commit/f5d4a31ab36ee2956dc5aacab3c274acca2a3bdb))
+* **pgstore:** take back default privileges on a new version table ([7468755](https://github.com/oleg-tkachuk/limes/commit/7468755e2c40e7de4e0d313165e5d7a70530a8e6))
+* **pgstore:** take back runtime roles' writes before checking the version table ([f4dda42](https://github.com/oleg-tkachuk/limes/commit/f4dda42bad32ee2f085d9fbf89ae3ca370e50ea1))
+
+## [0.85.10](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.9...pgstore%2Fv0.85.10) (2026-12-02)
+
+### Bug Fixes
+
+* **pgstore:** bound the version table's lock and refuse an identity version ([81658a7](https://github.com/oleg-tkachuk/limes/commit/81658a7329d79db56f82d15a1e8648e7451f63c7))
+* **pgstore:** refuse a store table or sequence left unlogged ([c8c4186](https://github.com/oleg-tkachuk/limes/commit/c8c4186d58c6ace8b4484b45171cb64cccb70ab6))
+
+## [0.85.9](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.8...pgstore%2Fv0.85.9) (2026-12-02)
+
+### Bug Fixes
+
+* **pgstore:** name the types of the revocation calls' parameters ([bfec11b](https://github.com/oleg-tkachuk/limes/commit/bfec11bc86b7da0bbc7beb990f1393058e406aae))
+* **pgstore:** refuse a version table another role can change or empty ([521512c](https://github.com/oleg-tkachuk/limes/commit/521512ce9edf1991fec6b6c1457fe603ed92de8c))
+* **pgstore:** revoke everything a runtime role holds on the version table ([1093c93](https://github.com/oleg-tkachuk/limes/commit/1093c937a835d07d406f7cf185c1a1c8b6c2fa87))
+
+## [0.85.8](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.7...pgstore%2Fv0.85.8) (2026-12-02)
+
+### Bug Fixes
+
+* **pgstore:** refuse a foreign-owned version table on a tool's path too ([8addd01](https://github.com/oleg-tkachuk/limes/commit/8addd01ba5437792cc735b7bff901a2d449133bf))
+* **pgstore:** refuse a version table not as Setup made it, and lock it ([796c2b8](https://github.com/oleg-tkachuk/limes/commit/796c2b873a1dbf1736cb8e86b38240b5bbf7498b))
+
+## [0.85.7](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.6...pgstore%2Fv0.85.7) (2026-12-01)
+
+### Bug Fixes
+
+* **pgstore:** refuse a version table the migrating role does not own ([3404552](https://github.com/oleg-tkachuk/limes/commit/34045527da8011ba1f86d9b9ac27a7613a9df669))
+
+## [0.85.6](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.5...pgstore%2Fv0.85.6) (2026-12-01)
+
+### Bug Fixes
+
+* **pgstore:** guard the version column before any version read or write ([3ffb9f2](https://github.com/oleg-tkachuk/limes/commit/3ffb9f2be2cb9ff825be82b5bfaa03d8634f3177))
+* **pgstore:** name the oid casts in full and check every cast type ([fbba8a7](https://github.com/oleg-tkachuk/limes/commit/fbba8a70766bb18681e1ab016a9a2c05135a2e26))
+* **pgstore:** prepare a connection's statements afresh after one is lost ([8316db1](https://github.com/oleg-tkachuk/limes/commit/8316db1c658a7821747b98c3008426f34b739020))
+* **pgstore:** send the callback check as an unnamed statement ([7836129](https://github.com/oleg-tkachuk/limes/commit/7836129c27b2ed826fa13d790e17de2e74243e27))
+* **pgstore:** take the migration lock first and without a snapshot ([48576b6](https://github.com/oleg-tkachuk/limes/commit/48576b62323dfe483863f792843e8286d9edf4fa))
+
+## [0.85.5](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.4...pgstore%2Fv0.85.5) (2026-12-01)
+
+### Bug Fixes
+
+* **pgstore:** keep an outside deadlock outside when the check cannot answer ([763bb20](https://github.com/oleg-tkachuk/limes/commit/763bb20e7eedbfa5afa9957183510969c3cea18c))
+* **pgstore:** rebind the version column before every version write ([679402b](https://github.com/oleg-tkachuk/limes/commit/679402b0b602f0f528b8bd7d29a84241ad3ec19d))
+* **pgstore:** set a DB's session role back to none after a callback ([768542d](https://github.com/oleg-tkachuk/limes/commit/768542defd1413b04ef12fd54d8f62d482968868))
+
+## [0.85.4](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.3...pgstore%2Fv0.85.4) (2026-12-01)
+
+### Bug Fixes
+
+* **pgstore:** compare a callback's role with the one read before it ran ([37a26da](https://github.com/oleg-tkachuk/limes/commit/37a26da73d46476da9427052011348c07731cab1))
+* **pgstore:** pin the search path before any store statement is prepared ([b6f0061](https://github.com/oleg-tkachuk/limes/commit/b6f0061834a92c466a1114443e713f678eebf93e))
+* **pgstore:** run migrations under a search path pin nothing resets ([3fe9ea3](https://github.com/oleg-tkachuk/limes/commit/3fe9ea3bd5eb09b7177a11a784e6d5a1a799cfe0))
+* **pgstore:** set back a masked session role on a DB of one's own ([aedf3c6](https://github.com/oleg-tkachuk/limes/commit/aedf3c617de2d443d90c4f05d94d3de368ead81f))
+* **pgstore:** tell the call's transaction from a callback's by a savepoint ([13f1eda](https://github.com/oleg-tkachuk/limes/commit/13f1eda8426a6e8f3b33e967747d7f8e4da1db66))
+
+## [0.85.3](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.2...pgstore%2Fv0.85.3) (2026-12-01)
+
+### Bug Fixes
+
+* **pgstore:** close a connection whose callback ended the call's transaction ([e8850de](https://github.com/oleg-tkachuk/limes/commit/e8850deddd39894c2a464c09d1487b86f2d2cfb1))
+* **pgstore:** keep an unknown outcome over a key conflict ([caaf9cc](https://github.com/oleg-tkachuk/limes/commit/caaf9cc03f1cbf24ed45d28f3df9a6fcf56192cb))
+* **pgstore:** know the call's transaction by its id after a callback ([2e4fec7](https://github.com/oleg-tkachuk/limes/commit/2e4fec7bbcdfd921674929153be3c01f82fd2ecd))
+* **pgstore:** pin the search path while migrating ([a0155a1](https://github.com/oleg-tkachuk/limes/commit/a0155a15ba26ee4a8bf91c59b1ac657e4925496c))
+* **pgstore:** read a callback's transaction status through a Tx with no connection ([bfe5da3](https://github.com/oleg-tkachuk/limes/commit/bfe5da3d02c13832dbdfe2ec9dc7ba4839235972))
+
+## [0.85.2](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.1...pgstore%2Fv0.85.2) (2026-12-01)
+
+### Bug Fixes
+
+* **pgstore:** give a hook the consumer's search path before its first statement is prepared ([43aa8c3](https://github.com/oleg-tkachuk/limes/commit/43aa8c3bc1193a3a072fb6f4123bae2c3218289d))
+
+## [0.85.1](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.0...pgstore%2Fv0.85.1) (2026-11-30)
+
+### Bug Fixes
+
+* **pgstore:** check a callback's role after a COMMIT sent in the last batch ([1e19c6e](https://github.com/oleg-tkachuk/limes/commit/1e19c6e97cd4c8d42549cbc64c1ec2285226227f))
+* **pgstore:** compare the policies' tenant setting with the catalog's operator ([440c14e](https://github.com/oleg-tkachuk/limes/commit/440c14e8dccf658721e1630f0f6e14e3a41ef009))
+* **pgstore:** hold a refund's key conflict to limes.refunds' own key ([073b01d](https://github.com/oleg-tkachuk/limes/commit/073b01ddc3520fc2846c043454a01f28b5639d81))
+* **pgstore:** pin the store's search path to pg_catalog in its transactions ([1c91448](https://github.com/oleg-tkachuk/limes/commit/1c914480ab37d5c7adfc2229308a8befb5931f2b))
+* **pgstore:** read the call's mark past cancellation when a callback returns nil ([da0f127](https://github.com/oleg-tkachuk/limes/commit/da0f12758b8beb773d1f322f04bd50f542b08bfa))
+
+## [0.85.0](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.84.0...pgstore%2Fv0.85.0) (2026-11-23)
+
+### Features
+
+* **pgstore:** log the revocation watcher's life through a Logger ([8e533e9](https://github.com/oleg-tkachuk/limes/commit/8e533e9484f5646b7f28dabca5706f7a8970e6e2))
+
 ## [0.84.0](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.83.0...pgstore%2Fv0.84.0) (2026-11-15)
 
 ### ⚠ BREAKING CHANGES
