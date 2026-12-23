@@ -32,7 +32,7 @@ const GOLANGCI_LINT_MODFILE_VAR = "GOLANGCI_LINT_MODFILE";
 interface Taskfile {
   vars: Record<string, string>;
   includes: Record<string, { excludes?: string[]; checksum?: string; vars?: Record<string, string> }>;
-  tasks: Record<string, { cmds?: (string | { cmd?: string })[] }>;
+  tasks: Record<string, { cmds?: (string | { cmd?: string; task?: string })[] }>;
 }
 const taskfile = parse(readFileSync(TASKFILE, "utf8")) as Taskfile;
 const library = taskfile.includes[LIBRARY];
@@ -58,6 +58,13 @@ test("vuln is the library's, run from the tools module that pins govulncheck", (
   // A tool the module does not pin is taken from PATH by the library.
   const tools = readFileSync(join(ROOT, taskfile.vars[TOOLS_MODFILE_VAR] ?? ""), "utf8");
   assert.ok(tools.includes(GOVULNCHECK), `${taskfile.vars[TOOLS_MODFILE_VAR]} does not pin ${GOVULNCHECK}`);
+});
+
+// A bump of the root alone leaves the go.mod of each module that replaces it
+// in untidy, and every go command there fails on it.
+test("deps:update moves the nested modules with the root", () => {
+  assert.ok((library?.excludes ?? []).includes("deps:update"), "the library's deps:update is not excluded");
+  assert.deepEqual(taskfile.tasks["deps:update"]?.cmds, [{ task: "root-go:deps:update" }, "node .github/ci/update-modules.ts"]);
 });
 
 // That each include loads from the lock is tasklib:check, in verify:gate.
