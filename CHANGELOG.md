@@ -2,6 +2,12 @@
 
 Every release of the limes module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.188.1](https://github.com/oleg-tkachuk/limes/compare/v0.188.0...v0.188.1) (2026-12-23)
+
+### Bug Fixes
+
+* **limes:** escape line breaks in logged token values ([77f8a48](https://github.com/oleg-tkachuk/limes/commit/77f8a488657f9744eebdb5b44fad547d8de9242b))
+
 ## [0.188.0](https://github.com/oleg-tkachuk/limes/compare/v0.187.2...v0.188.0) (2026-12-14)
 
 ### Features
