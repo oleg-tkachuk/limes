@@ -56,7 +56,9 @@ includes:
     # Its lint reads one tools module, GO_TOOL_MODFILE, and golangci-lint is
     # pinned in another (GOLANGCI_LINT_MODFILE); the lint below runs that one.
     # Its build builds the binaries of ./cmd/..., and this module has none.
-    excludes: [lint, build]
+    # Its deps:update moves one module, and every nested module builds the
+    # root through a replace: the deps:update below moves them all.
+    excludes: [lint, build, "deps:update"]
     vars:
       PROJECT_NAME: limes
       # GO_TEST_FLAGS spelled out, so a bump of the library cannot drop -race.
@@ -66,6 +68,13 @@ includes:
       # Its fmt is gofmt alone: goimports reads a package-level name of
       # another test file as a package and imports one for it.
       GO_FMT_GOIMPORTS: "0"
+  # The library over the root again, for the deps:update excluded above.
+  root-go:
+    taskfile: '{{printf .TASKLIB "go"}}'
+    dir: .
+    internal: true
+    vars:
+      PROJECT_NAME: limes
   # The library again over each nested module, for the gates ./... at the
   # root does not reach: go fix's (fix:check), and for pgstore the suites
   # its build tags keep out of every other run (test:tagged:compile). Each
@@ -124,10 +133,11 @@ tasks:
     cmds:
       - task --list
 
-  deps:update:all:
-    desc: "deps:update for the root, then the same in every nested module, tools and examples among them — each one's direct requirements to the latest minor/patch, tidied and built (.github/ci/update-modules.ts)"
+  deps:update:
+    desc: "Bump every module's direct requirements and tools to the latest minor/patch, the root's and then each nested one's (.github/ci/update-modules.ts), tidied and built"
+    aliases: ["deps:update:all"]
     cmds:
-      - task: deps:update
+      - task: root-go:deps:update
       - node .github/ci/update-modules.ts
 
   verify-all:

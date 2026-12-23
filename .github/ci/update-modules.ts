@@ -1,9 +1,10 @@
-// Bump every nested module's direct requirements, as deps:update bumps the
-// root's, and tidy each module that builds another through a replace.
+// Bump every nested module's direct requirements, as the shared library's
+// deps:update bumps the root's, and tidy each module that builds another
+// through a replace.
 //
 // Usage: node update-modules.ts
 //
-// deps:update moves the root module's direct requirements alone; each
+// The library's task moves the root module's direct requirements alone; each
 // nested module — pgstore's pgx, otelmetric's OpenTelemetry, the examples',
 // the tools' — has its own go.mod and would stay behind. So each module git
 // tracks under the root, found from its go.mod rather than listed here,
