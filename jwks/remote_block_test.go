@@ -91,6 +91,22 @@ func TestRemoteBlockRefusesACachedKid(t *testing.T) {
 	})
 }
 
+// The refusal's log line escapes a line break in the token's kid.
+func TestRemoteBlockLogsTheKidOnOneLine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newBlockFixture(t)
+		const kid = KeyIDPrefix + "k1\nlevel=ERROR"
+		f.r.Block(kid)
+		if _, err := f.r.PublicKey(context.Background(), kid); !errors.Is(err, ErrUnknownKID) {
+			t.Fatalf("err = %v, want ErrUnknownKID", err)
+		}
+		lines := f.logLines(t)
+		if want := KeyIDPrefix + `k1\nlevel=ERROR`; len(lines) != 2 || lines[1][logKeyKID] != want {
+			t.Errorf("logged %v, want the refusal to name %s", lines, want)
+		}
+	})
+}
+
 // With the endpoint down, a blocked kid is refused as unknown, not served
 // from the stale set until MaxStale nor answered as unavailable; the other
 // kid is still served from it.

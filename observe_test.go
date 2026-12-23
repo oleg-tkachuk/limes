@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -674,3 +675,21 @@ func TestObserveAllocatesNothingUnobserved(t *testing.T) {
 
 // allocRuns is how many calls testing.AllocsPerRun averages over.
 const allocRuns = 100
+
+// No value a token carries, nor an error's text, can break a log line in
+// two, whatever the host's handler escapes.
+func TestLoggedValuesHoldNoLineBreak(t *testing.T) {
+	const forged = "x\r\nlevel=ERROR"
+	refused := errors.New(forged)
+	attrs := append(grantAttrs(VerifierOperationVerify, &grant{
+		Issuer: forged, Subject: Principal{Subject: forged}, kid: forged,
+	}), errorAttrs(refused)...)
+	for _, a := range attrs {
+		if strings.ContainsAny(a.Value.String(), "\r\n") {
+			t.Errorf("%s holds a line break: %q", a.Key, a.Value)
+		}
+	}
+	if err, ok := attrs[len(attrs)-1].Value.Any().(error); !ok || !errors.Is(err, refused) {
+		t.Errorf("the logged error is %v, want it to match the refusal", err)
+	}
+}
