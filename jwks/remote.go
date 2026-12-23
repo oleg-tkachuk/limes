@@ -18,6 +18,7 @@ import (
 	"github.com/oleg-tkachuk/limes/internal/errs"
 	"github.com/oleg-tkachuk/limes/internal/httpsurl"
 	"github.com/oleg-tkachuk/limes/internal/httpx"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 )
 
 // ErrUnavailable is returned by Remote when it holds no key set recent
@@ -175,7 +176,7 @@ func setRemoteDefaults(cfg *RemoteConfig) {
 // or the endpoint is consulted.
 func (r *Remote) PublicKey(ctx context.Context, kid string) (ed25519.PublicKey, error) {
 	if r.isBlocked(kid) {
-		r.cfg.Logger.WarnContext(ctx, "jwks: refused a blocked kid", slog.String(logKeyKID, kid), slog.String(logKeyEndpoint, r.endpoint))
+		r.cfg.Logger.WarnContext(ctx, "jwks: refused a blocked kid", logsafe.String(logKeyKID, kid), slog.String(logKeyEndpoint, r.endpoint))
 		return nil, fmt.Errorf("%w: kid %q is blocked", ErrUnknownKID, kid)
 	}
 	key, ok, fetchedAt, freshFor := r.lookup(kid)

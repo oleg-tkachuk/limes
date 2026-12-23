@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"time"
 	"uuid"
+
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 )
 
 // The keys of the attributes the issuer, the verifier and the revoker log,
@@ -297,7 +299,7 @@ func errorAttrs(err error) []slog.Attr {
 	if reason, ok := ReasonOf(err); ok {
 		attrs = append(attrs, slog.String(logKeyReason, string(reason)))
 	}
-	return append(attrs, slog.Any(logKeyError, err))
+	return append(attrs, logsafe.Error(logKeyError, err))
 }
 
 // timeAttr is t under key, in UTC.
