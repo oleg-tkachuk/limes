@@ -3,7 +3,7 @@
   "extends": ["config:recommended", ":dependencyDashboard", "github>oleg-tkachuk/taskfiles//renovate/tasklib"],
   "labels": ["dependencies"],
   "description": [
-    "Go and npm: minor/patch only, grouped into one PR per manager per month. Majors are crossed by hand, per the upstream CHANGELOG.",
+    "Go and npm: minor/patch only, grouped into one PR per manager per month. Majors, Node's included, are crossed by hand, per the upstream CHANGELOG.",
     "Vulnerability remediation is ungrouped and unscheduled — it should not wait for the monthly window.",
     "A release is proposed only once it is three days old: a compromised or broken one is usually pulled within that window. No pull request is opened before then (internalChecksFilter), and Renovate merges its own once green; auto-merge.yaml leaves Renovate's pull requests to it.",
     "The tools the workflows pin carry a `# renovate:` comment naming their datasource; Node is read from .github/ci/.node-version.",
@@ -49,15 +49,24 @@
       "groupName": "pinned tools"
     },
     {
-      "matchManagers": ["gomod", "npm"],
+      "matchManagers": ["gomod", "npm", "nodenv"],
       "matchUpdateTypes": ["major"],
       "enabled": false,
-      "description": "Majors are crossed by hand: a Go major is an import-path change, and the release tooling's majors change how a version is computed."
+      "description": "Majors are crossed by hand: a Go major is an import-path change, the release tooling's majors change how a version is computed, and a Node major moves with @types/node and the engines field."
     },
     {
       "matchManagers": ["custom.regex"],
       "matchDepNames": ["go-floor"],
-      "allowedVersions": "<1.27",
+      "groupName": "go floor",
+      "schedule": ["at any time"],
+      "separateMinorPatch": true,
+      "description": "GO_FLOOR_VERSION takes a Go patch release at once, as the toolchain lines do. Minor and patch are looked up apart, so a newer Go line does not hide a patch of this one."
+    },
+    {
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": ["go-floor"],
+      "matchUpdateTypes": ["major", "minor"],
+      "enabled": false,
       "description": "GO_FLOOR_VERSION follows patches of the go directive in go.mod only; raising the floor is a decision, made in go.mod and ci.yaml together."
     },
     {
