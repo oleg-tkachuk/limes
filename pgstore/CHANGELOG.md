@@ -2,6 +2,12 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.18](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.17...pgstore%2Fv0.85.18) (2026-12-23)
+
+### Dependencies
+
+* require limes v0.188.1
+
 ## [0.85.17](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.16...pgstore%2Fv0.85.17) (2026-12-14)
 
 ### Dependencies
