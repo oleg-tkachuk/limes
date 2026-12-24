@@ -3,7 +3,6 @@ package migrate
 import (
 	"context"
 	"errors"
-	"regexp"
 	"strings"
 	"testing"
 	"unicode"
@@ -196,34 +195,41 @@ func TestAMemberOfWriteAllDataWithNoGrantIsLeftAlone(t *testing.T) {
 // are, each with the name as the refusal writes it, inside the quotes
 // REVOKE takes it in: a line feed and a terminal escape, a backslash that
 // would otherwise make that rendering ambiguous, which a role named so has
-// the same rendering as the line feed's but must stay a name of its own,
-// and a right-to-left override that would reorder the text around it.
+// the same rendering as the line feed's but must stay a name of its own, a
+// right-to-left override that would reorder the text around it, and a
+// quote, which REVOKE takes doubled.
 var controlGrantees = []struct{ name, escaped string }{
 	{"limes\ngrantee\x1b[31m", `"limes\x0agrantee\x1b[31m"`},
 	{"limes\\x0agrantee\x1b[31m", `"limes\x5cx0agrantee\x1b[31m"`},
-	{"limes\u202egrantee", `"limes\u202egrantee"`},
+	{"limes\u202egrantee", `"limes\xe2\x80\xaegrantee"`},
+	{`limes"grantee`, `"limes""grantee"`},
 }
 
 // encodedDatabase is a database of its own a case creates in an encoding
-// other than UTF8, which a client in clientEncoding reaches. wideGrantee is
-// a role whose name has a character past ASCII, whose UTF-8 holds a byte
-// that is a C1 control on its own, bidiGrantee one whose name has a
-// right-to-left override, and escapeGrantee one whose name has an ASCII
-// control character.
+// other than UTF8, and foreignDatabase one it renames a role from, whose
+// name is then in that database's encoding; a client in clientEncoding
+// reaches both.
 const (
 	encodedDatabase = "limes_encoded"
+	foreignDatabase = "limes_foreign"
 	clientEncoding  = "UTF8"
-	wideGrantee     = "limes_角"
-	bidiGrantee     = "limes\u202egrantee"
-	escapeGrantee   = "limes\x1bgrantee"
 )
 
-// encodedConn is a connection, as the owner, in clientEncoding, to
-// encodedDatabase made anew in encoding, dropped when the test ends.
-func encodedConn(t *testing.T, encoding string) *pgx.Conn {
+// The encodings the cases below name roles and make databases in.
+const (
+	encodingUTF8     = "UTF8"
+	encodingSQLASCII = "SQL_ASCII"
+	encodingEUC      = "EUC_JIS_2004"
+	encodingWIN1255  = "WIN1255"
+	encodingWIN1256  = "WIN1256"
+)
+
+// encodedConn is a connection, as the owner, in clientEncoding, to database
+// made anew in encoding, dropped when the test ends.
+func encodedConn(t *testing.T, database, encoding string) *pgx.Conn {
 	t.Helper()
 	ctx := t.Context()
-	db := pgx.Identifier{encodedDatabase}.Sanitize()
+	db := pgx.Identifier{database}.Sanitize()
 	for _, stmt := range []string{
 		"DROP DATABASE IF EXISTS " + db,
 		"CREATE DATABASE " + db + " ENCODING '" + encoding + "' TEMPLATE template0 LC_COLLATE 'C' LC_CTYPE 'C'",
@@ -236,7 +242,7 @@ func encodedConn(t *testing.T, encoding string) *pgx.Conn {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Database = encodedDatabase
+	cfg.Database = database
 	cfg.RuntimeParams["client_encoding"] = clientEncoding
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
@@ -249,61 +255,63 @@ func encodedConn(t *testing.T, encoding string) *pgx.Conn {
 	return conn
 }
 
-// A refusal of the version table in a database of a multibyte encoding
-// other than UTF8, or of none (SQL_ASCII), keeps ErrSchemaOwner and the
-// guard's SQLSTATE rather than failing on the escape, and names each
-// grantee in ASCII alone: a character past ASCII as its bytes in the
-// database's encoding, an ASCII control character as anywhere else.
-func TestARefusalNamesItsGranteesOutsideUTF8(t *testing.T) {
-	for _, tc := range []struct {
-		encoding string
-		grantees map[string]*regexp.Regexp
-	}{
-		{"EUC_JIS_2004", map[string]*regexp.Regexp{
-			wideGrantee:   regexp.MustCompile(`"limes_(\\x[0-9a-f]{2}){2}"`),
-			escapeGrantee: regexp.MustCompile(regexp.QuoteMeta(`"limes\x1bgrantee"`)),
-		}},
-		{"SQL_ASCII", map[string]*regexp.Regexp{
-			wideGrantee:   regexp.MustCompile(regexp.QuoteMeta(`"limes_\xe8\xa7\x92"`)),
-			bidiGrantee:   regexp.MustCompile(regexp.QuoteMeta(`"limes\xe2\x80\xaegrantee"`)),
-			escapeGrantee: regexp.MustCompile(regexp.QuoteMeta(`"limes\x1bgrantee"`)),
-		}},
+// plainGrantee is the name a role is granted a write under before it is
+// renamed.
+const plainGrantee = "limes_plain"
+
+// A refusal of the version table keeps ErrSchemaOwner and the guard's
+// SQLSTATE, and names its grantee in ASCII alone, whatever the database's
+// encoding and whatever encoding the role was named in: a name that is not
+// text in the database's own, that holds a byte no client encoding has, or a
+// directional mark, which is one byte in a Hebrew or Arabic encoding.
+func TestARefusalNamesItsGranteesInAnyEncoding(t *testing.T) {
+	for _, tc := range []struct{ name, store, namedIn, grantee, want string }{
+		{"a wide character in EUC", encodingEUC, encodingEUC, "limes_角", `"limes_\xb3\xd1"`},
+		{"a wide character in SQL_ASCII", encodingSQLASCII, encodingSQLASCII, "limes_角", `"limes_\xe8\xa7\x92"`},
+		{"a control character in EUC", encodingEUC, encodingEUC, "limes\x1bgrantee", `"limes\x1bgrantee"`},
+		{"a left-to-right mark in WIN1255", encodingWIN1255, encodingWIN1255, "limes\u200egrantee", `"limes\xfdgrantee"`},
+		{"a right-to-left mark in WIN1256", encodingWIN1256, encodingWIN1256, "limes\u200fgrantee", `"limes\xfegrantee"`},
+		{"a UTF8 name in EUC", encodingEUC, encodingUTF8, "limes_ア", `"limes_\xe3\x82\xa2"`},
+		{"a UTF8 name in WIN1255", encodingWIN1255, encodingUTF8, "limes_\u0640", `"limes_\xd9\x80"`},
+		{"a WIN1255 name in UTF8", encodingUTF8, encodingWIN1255, "limes\u200fgrantee", `"limes\xfegrantee"`},
+		{"a WIN1255 name in UTF8, cut in a character", encodingUTF8, encodingWIN1255, "limes_\u05d3", `"limes_\xe3"`},
 	} {
-		t.Run(tc.encoding, func(t *testing.T) {
-			conn := encodedConn(t, tc.encoding)
+		t.Run(tc.name, func(t *testing.T) {
+			conn := encodedConn(t, encodedDatabase, tc.store)
+			naming := encodedConn(t, foreignDatabase, tc.namedIn)
 			ctx := t.Context()
 			if err := Run(ctx, conn, Options{}); err != nil {
 				t.Fatal(err)
 			}
-			for name := range tc.grantees {
-				role := pgx.Identifier{name}.Sanitize()
-				t.Cleanup(func() {
-					_, _ = conn.Exec(context.Background(), "DROP OWNED BY "+role)
-					_, _ = owner.Exec(context.Background(), "DROP ROLE IF EXISTS "+role)
-				})
-				for _, stmt := range []string{"CREATE ROLE " + role, "GRANT INSERT ON " + versionTable + " TO " + role} {
-					if _, err := conn.Exec(ctx, stmt); err != nil {
-						t.Fatalf("%s: %v", stmt, err)
-					}
-				}
+			newRoles(t, conn, plainGrantee)
+			if _, err := conn.Exec(ctx, "GRANT INSERT ON "+versionTable+" TO "+plainGrantee); err != nil {
+				t.Fatal(err)
 			}
+			role := pgx.Identifier{tc.grantee}.Sanitize()
+			if _, err := naming.Exec(ctx, "ALTER ROLE "+plainGrantee+" RENAME TO "+role); err != nil {
+				t.Fatal(err)
+			}
+			// Named back where it was renamed, so newRoles' cleanup finds it.
+			t.Cleanup(func() {
+				if _, err := naming.Exec(context.Background(), "ALTER ROLE "+role+" RENAME TO "+plainGrantee); err != nil {
+					t.Error(err)
+				}
+			})
 			err := Run(ctx, conn, Options{})
 			if !errors.Is(err, ErrSchemaOwner) {
-				t.Fatalf("Run beside writes granted to the roles = %v, want ErrSchemaOwner", err)
+				t.Fatalf("Run beside a write granted to the role = %v, want ErrSchemaOwner", err)
 			}
 			_, setupErr := conn.Exec(ctx, ddl.Setup())
 			var pgErr *pgconn.PgError
 			if !errors.As(setupErr, &pgErr) || pgErr.Code != pgschema.SQLStateNotOwner {
-				t.Fatalf("Setup beside writes granted to the roles = %v, want SQLSTATE %s", setupErr, pgschema.SQLStateNotOwner)
+				t.Fatalf("Setup beside a write granted to the role = %v, want SQLSTATE %s", setupErr, pgschema.SQLStateNotOwner)
 			}
 			for name, msg := range map[string]string{"Run": err.Error(), "Setup's hint": pgErr.Hint} {
 				if i := strings.IndexFunc(msg, func(r rune) bool { return r > unicode.MaxASCII || r < ' ' }); i >= 0 {
 					t.Errorf("%s = %q, carries %q, past ASCII or a control character, as it is", name, msg, msg[i:])
 				}
-				for grantee, want := range tc.grantees {
-					if !want.MatchString(msg) {
-						t.Errorf("%s = %q, want %q named as %s", name, msg, grantee, want)
-					}
+				if !strings.Contains(msg, tc.want) {
+					t.Errorf("%s = %q, want the role named as %s", name, msg, tc.want)
 				}
 			}
 		})
@@ -311,7 +319,7 @@ func TestARefusalNamesItsGranteesOutsideUTF8(t *testing.T) {
 }
 
 // A refusal of the version table names a grantee whose name carries a
-// control, format or separator character, or a backslash, with each one
+// control or directional character, a quote or a backslash, with each one
 // escaped, through Run and the guard's hint alike, so the error is one line
 // that reads in order, moves no terminal's cursor, and names each role
 // apart.

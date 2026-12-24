@@ -186,10 +186,8 @@ func ownSchema(ctx context.Context, conn *pgx.Conn, roles []string) error {
 	}
 	if !owned {
 		var names *string
-		if err := conn.QueryRow(ctx, pgschema.SQLVersionTableGrantees, versionTable).Scan(&names); err != nil {
-			return fmt.Errorf("version table grantees: %w", err)
-		}
-		return fmt.Errorf("%w: %s %s; %s%s", ErrSchemaOwner, versionTable, pgschema.NotOwnerMessage, pgschema.NotOwnerRemedy, pgschema.Grantees(names))
+		err := conn.QueryRow(ctx, pgschema.SQLVersionTableGrantees, versionTable).Scan(&names)
+		return fmt.Errorf("%w: %s %s; %s%s", ErrSchemaOwner, versionTable, pgschema.NotOwnerMessage, pgschema.NotOwnerRemedy, pgschema.Grantees(names, err))
 	}
 	return nil
 }

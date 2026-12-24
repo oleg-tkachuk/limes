@@ -1611,7 +1611,9 @@ stands in for the catalog's in a migration.
   other roles' privileges on it, `CASCADE` from a role that granted them
   onward, and take back a membership of `pg_write_all_data`
   (`REVOKE pg_write_all_data FROM ...`). The refusal names the roles
-  holding more than `SELECT` on it, those members among them.
+  holding more than `SELECT` on it, those members among them, each in ASCII:
+  a byte of a name past it, a control character or a backslash is `\x` and
+  two hexadecimal digits.
   `migrate.Run` takes back itself what the
   runtime roles it grants (`Options.RuntimeRoles`) hold on it but `SELECT`,
   before it checks the table. An empty `limes.schema_version` beside a
