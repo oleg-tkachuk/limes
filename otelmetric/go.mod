@@ -12,7 +12,7 @@ toolchain go1.27.5
 replace github.com/oleg-tkachuk/limes => ../
 
 require (
-	github.com/oleg-tkachuk/limes v0.188.1
+	github.com/oleg-tkachuk/limes v0.188.3
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/metric v1.48.0
 	go.opentelemetry.io/otel/sdk/metric v1.48.0
