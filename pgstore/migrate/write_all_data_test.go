@@ -174,6 +174,60 @@ func TestALoginServingAsARuntimeGroupThatWritesEveryTableIsRefused(t *testing.T)
 	}
 }
 
+// middleGroup is a role a login may SET ROLE to that inherits from
+// runtimeGroup, and superRole a superuser it may SET ROLE to.
+const (
+	middleGroup = "limes_middle_group"
+	superRole   = "limes_super"
+)
+
+// A login that serves as a runtime group role by SET ROLE alone, to it or to
+// a role inheriting from it, writes the version through
+// pgschema.WriteAllDataRole as one that inherits from it does, so Run
+// refuses the store for it. One that may only act as a superuser, which
+// holds every role's privileges, serves as no runtime role.
+func TestALoginServingByRoleSwitchThatWritesEveryTableIsRefused(t *testing.T) {
+	const setOnly = " WITH INHERIT FALSE, SET TRUE"
+	for _, tc := range []struct {
+		name    string
+		grants  []string
+		refused bool
+	}{
+		{"SET ROLE alone", []string{"GRANT " + runtimeGroup + " TO " + servingLogin + setOnly}, true},
+		{"a NOINHERIT login", []string{"ALTER ROLE " + servingLogin + " NOINHERIT", "GRANT " + runtimeGroup + " TO " + servingLogin}, true},
+		{"SET ROLE to a role inheriting from the group", []string{
+			"GRANT " + runtimeGroup + " TO " + middleGroup + " WITH INHERIT TRUE, SET FALSE",
+			"GRANT " + middleGroup + " TO " + servingLogin + setOnly,
+		}, true},
+		{"SET ROLE to a superuser", []string{"ALTER ROLE " + superRole + " SUPERUSER", "GRANT " + superRole + " TO " + servingLogin + setOnly}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := freshConn(t)
+			ctx := t.Context()
+			newRoles(t, conn, runtimeGroup, middleGroup, superRole, servingLogin)
+			opts := Options{RuntimeRoles: []string{runtimeGroup}}
+			if err := Run(ctx, conn, opts); err != nil {
+				t.Fatal(err)
+			}
+			for _, stmt := range append(tc.grants, "GRANT "+pgschema.WriteAllDataRole+" TO "+servingLogin) {
+				if _, err := conn.Exec(ctx, stmt); err != nil {
+					t.Fatalf("%s: %v", stmt, err)
+				}
+			}
+			err := Run(ctx, conn, opts)
+			if !tc.refused {
+				if err != nil {
+					t.Errorf("Run = %v, want it to pass", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrSchemaOwner) || !strings.Contains(err.Error(), servingLogin) {
+				t.Errorf("Run = %v, want ErrSchemaOwner naming %s", err, servingLogin)
+			}
+		})
+	}
+}
+
 // A member of pgschema.WriteAllDataRole holding no privilege on the
 // version table — a managed service's administrative role is one — is no
 // role the store is served as, and leaves the store to migrate.

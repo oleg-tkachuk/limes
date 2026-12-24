@@ -192,29 +192,39 @@ const VersionTableShape = `c.relkind OPERATOR(pg_catalog.=) '` + RelkindTable + 
 const WriteAllDataRole = "pg_write_all_data"
 
 // writeAllDataMembers is, for the version table as pg_class c, the roles
-// pg_roles w holding a privilege on it, at the table's level or a
-// column's, as a grantee or through the privileges of one it inherits
-// from — the runtime roles, which read it, and the login roles serving as
-// a runtime group role — other than its owner, a superuser and
-// WriteAllDataRole itself, that are members of WriteAllDataRole: each may
-// write the version as a grant on the table would let it. A privilege given
-// to PUBLIC makes no role one, and neither does a membership that only
-// administers a grantee (ADMIN OPTION alone, which a CREATEROLE role holds
-// on the roles it creates), which carries none of its privileges. A member
-// holding no privilege on the table, such as a managed service's
-// administrative role, is not one: it is no role the store is served as,
-// and its operator may not revoke the membership. It is no row where there
-// is no such role.
+// pg_roles w that may act as one holding a privilege on it, at the table's
+// level or a column's — the runtime roles, which read it, and the login
+// roles serving as a runtime group role, whether they inherit from it or SET
+// ROLE to it (canSetRole), or to a role inheriting from it — other than its
+// owner, a superuser and WriteAllDataRole itself, that are members of
+// WriteAllDataRole: each may write the version as a grant on the table would
+// let it. A privilege given to PUBLIC makes no role one, and neither does a
+// membership that only administers a grantee (ADMIN OPTION alone, which a
+// CREATEROLE role holds on the roles it creates), which carries none of its
+// privileges, nor one of a superuser, which holds every role's. A member
+// that may act as no grantee, such as a managed service's administrative
+// role, is not one: it is no role the store is served as, and its operator
+// may not revoke the membership. It is no row where there is no such role.
 const writeAllDataMembers = `pg_catalog.pg_roles w
      WHERE w.oid OPERATOR(pg_catalog.<>) c.relowner AND NOT w.rolsuper
        AND w.oid OPERATOR(pg_catalog.<>) pg_catalog.to_regrole('` + WriteAllDataRole + `')::pg_catalog.oid
+       AND pg_catalog.pg_has_role(w.oid, pg_catalog.to_regrole('` + WriteAllDataRole + `')::pg_catalog.oid, 'MEMBER')
        AND EXISTS (SELECT FROM (SELECT wx.grantee FROM pg_catalog.aclexplode(c.relacl) wx
               UNION SELECT wy.grantee FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
-               WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid) wg
+               WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid) wg, pg_catalog.pg_roles wr
             WHERE wg.grantee OPERATOR(pg_catalog.<>) ` + ACLPublicGrantee + `::pg_catalog.oid
-              AND wg.grantee OPERATOR(pg_catalog.<>) c.relowner
-              AND pg_catalog.pg_has_role(w.oid, wg.grantee, 'USAGE'))
-       AND pg_catalog.pg_has_role(w.oid, pg_catalog.to_regrole('` + WriteAllDataRole + `')::pg_catalog.oid, 'MEMBER')`
+              AND wg.grantee OPERATOR(pg_catalog.<>) c.relowner AND NOT wr.rolsuper
+              AND pg_catalog.pg_has_role(wr.oid, wg.grantee, 'USAGE')
+              AND pg_catalog.pg_has_role(w.oid, wr.oid, ` + canSetRole + `))`
+
+// setOptionVersion is server_version_num of PostgreSQL 16, the first whose
+// memberships may leave SET ROLE out, and canSetRole the privilege
+// pg_has_role takes for a role that may SET ROLE to another, itself among
+// them: SET there, and before it MEMBER, since every membership allowed it.
+const (
+	setOptionVersion = "160000"
+	canSetRole       = `CASE WHEN pg_catalog.current_setting('server_version_num')::pg_catalog.int4 OPERATOR(pg_catalog.>=) ` + setOptionVersion + ` THEN 'SET' ELSE 'MEMBER' END`
+)
 
 // ACLPublicGrantee is aclexplode's grantee of a privilege given to PUBLIC,
 // every role.
