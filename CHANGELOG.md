@@ -2,6 +2,12 @@
 
 Every release of the limes module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.188.4](https://github.com/oleg-tkachuk/limes/compare/v0.188.3...v0.188.4) (2026-12-24)
+
+### Bug Fixes
+
+* **deps:** update go dependencies ([3be6086](https://github.com/oleg-tkachuk/limes/commit/3be6086c05d5fb77b9bc9e9893844985edf6b126))
+
 ## [0.188.3](https://github.com/oleg-tkachuk/limes/compare/v0.188.2...v0.188.3) (2026-12-24)
 
 ### Bug Fixes

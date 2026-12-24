@@ -2,6 +2,16 @@
 
 Every release of the exchange module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.28.7](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.6...exchange%2Fv0.28.7) (2026-12-24)
+
+### Bug Fixes
+
+* **deps:** update go dependencies ([3be6086](https://github.com/oleg-tkachuk/limes/commit/3be6086c05d5fb77b9bc9e9893844985edf6b126))
+
+### Dependencies
+
+* require limes v0.188.4
+
 ## [0.28.6](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.5...exchange%2Fv0.28.6) (2026-12-24)
 
 ### Bug Fixes
