@@ -15,7 +15,7 @@ replace github.com/oleg-tkachuk/limes => ../
 require (
 	github.com/lestrrat-go/httprc/v3 v3.0.6
 	github.com/lestrrat-go/jwx/v4 v4.7.2
-	github.com/oleg-tkachuk/limes v0.188.3
+	github.com/oleg-tkachuk/limes v0.188.4
 )
 
 require (
