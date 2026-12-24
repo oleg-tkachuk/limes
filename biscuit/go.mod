@@ -14,7 +14,7 @@ replace github.com/oleg-tkachuk/limes => ../
 
 require (
 	github.com/eclipse-biscuit/biscuit-go/v2 v2.2.3
-	github.com/oleg-tkachuk/limes v0.188.1
+	github.com/oleg-tkachuk/limes v0.188.3
 	google.golang.org/protobuf v1.36.12
 )
 
