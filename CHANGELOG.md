@@ -2,6 +2,13 @@
 
 Every release of the limes module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.188.2](https://github.com/oleg-tkachuk/limes/compare/v0.188.1...v0.188.2) (2026-12-24)
+
+### Bug Fixes
+
+* **deps:** update release tooling ([7a6e88a](https://github.com/oleg-tkachuk/limes/commit/7a6e88a92bebf991de1eb6bc2c1631ab39f75026))
+* **deps:** update release tooling ([#1165](https://github.com/oleg-tkachuk/limes/issues/1165)) ([b4eb3af](https://github.com/oleg-tkachuk/limes/commit/b4eb3af9306c0d5f4d288745b35ed4bb0a060df5))
+
 ## [0.188.1](https://github.com/oleg-tkachuk/limes/compare/v0.188.0...v0.188.1) (2026-12-23)
 
 ### Bug Fixes
