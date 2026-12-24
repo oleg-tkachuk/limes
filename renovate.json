@@ -18,7 +18,7 @@
       "matchStrings": ["# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)\\s+[A-Z_]+: \"?(?<currentValue>[^\"\\s]+)\"?"]
     }
   ],
-  "postUpdateOptions": ["gomodTidy"],
+  "postUpdateOptions": ["gomodTidyAll"],
   "minimumReleaseAge": "3 days",
   "internalChecksFilter": "strict",
   "automerge": true,

@@ -17,7 +17,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := os.WriteFile(optionalgen.File, src, fileMode); err != nil {
+	if err := os.WriteFile(optionalgen.File, src, fileMode); err != nil { //nolint:gosec // G306: a source file, readable by all
 		log.Fatal(err)
 	}
 }
