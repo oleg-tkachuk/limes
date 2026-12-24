@@ -7,11 +7,11 @@
     "node": ">=24.2"
   },
   "dependencies": {
-    "octokit": "5.0.5",
+    "octokit": "5.0.7",
     "yaml": "2.9.1"
   },
   "devDependencies": {
-    "@types/node": "24.19.2",
-    "typescript": "7.0.2"
+    "@types/node": "24.19.5",
+    "typescript": "7.1.2"
   }
 }
