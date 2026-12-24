@@ -40,16 +40,21 @@ const SQLStateVersionType = "LM002"
 
 // VersionTypeMessage and VersionTypeRemedy are what a refusal of a version
 // column of a type other than the catalog's int4, or a domain over it, says.
-// Converting the column without USING, or through a cast in USING, runs
-// the cast from its type, which that type's owner writes and may replace at
-// any time: the remedy reads the version with no cast — the type's output
-// prints it — and converts with VersionTypeConvert and that number written
-// as a literal, which runs none of the type's code.
+// Nothing of the table is of use to its owner then: what the column shows is
+// that type's output, which the type's owner chooses (an enum's labels, by
+// ALTER TYPE ... RENAME VALUE), and converting the column runs that type's
+// casts, in USING or to check again a constraint or foreign key over it. The
+// remedy takes the version from outside the database and replaces the table
+// with VersionTypeReplace, which reads no value and converts none.
 const (
 	VersionTypeMessage = "is of a type other than pg_catalog.int4"
-	VersionTypeConvert = "ALTER TABLE " + VersionTable + " ALTER COLUMN " + VersionColumn + " TYPE pg_catalog.int4 USING "
-	VersionTypeRemedy  = "as its owner, read the version with SELECT " + VersionColumn + " FROM ONLY " + VersionTable +
-		", with no cast, then " + VersionTypeConvert + "that number written as a literal, which runs no cast of the column's type, then migrate again"
+	VersionTypeReplace = "DROP TABLE " + VersionTable + " CASCADE; " +
+		"CREATE TABLE " + VersionTable + " (" + VersionColumn + " pg_catalog.int4 NOT NULL PRIMARY KEY); " +
+		"INSERT INTO " + VersionTable + " VALUES "
+	VersionTypeRemedy = "neither read nor convert the column, whose type's owner chooses what it shows and what a conversion runs: " +
+		"take the version of the last migration the store has had from the pgstore release that last migrated it, " +
+		"then, as the table's owner and in one transaction, " + VersionTypeReplace + "(that version), " +
+		"which also drops the views and foreign keys over the table, then migrate again, granting the runtime roles"
 )
 
 // TyptypeDomain is pg_type.typtype of a domain.

@@ -1672,7 +1672,10 @@ stands in for the catalog's in a migration.
   `ErrSchemaRefused` for a store at that version that `migrate.Run` would
   refuse: a version table not as `ddl.Setup` made it, a version column of
   a type other than `int4` or a domain over it (not read), or a table or
-  sequence left unlogged. `ReadSchemaVersion` reports both numbers (`Applied`, `Expected`), with no
+  sequence left unlogged. Do not take the version from a column of another
+  type, nor convert it: that type's owner chooses what it shows and what the
+  conversion runs. Replace the table as the refusal says, with the version of
+  the pgstore release that last migrated the store. `ReadSchemaVersion` reports both numbers (`Applied`, `Expected`), with no
   more than SELECT on the version table.
 
 **Another migration tool.** Hand it the steps from `pgstore/migrate/ddl`,
