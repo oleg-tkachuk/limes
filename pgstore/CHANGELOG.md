@@ -2,6 +2,14 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.85.19](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.18...pgstore%2Fv0.85.19) (2026-12-24)
+
+### Bug Fixes
+
+* **pgstore:** name version table grantees byte by byte in ASCII ([75b05d2](https://github.com/oleg-tkachuk/limes/commit/75b05d20a0c5f3c859229406ecbef6951ae309a6))
+* **pgstore:** refuse a writer of every table that serves by SET ROLE ([3af509b](https://github.com/oleg-tkachuk/limes/commit/3af509b28343e0641fe4c0cd95d9c132eb2c5117))
+* **pgstore:** replace the version table rather than trust its column's type ([9680920](https://github.com/oleg-tkachuk/limes/commit/96809204dbb842212278edd2a516023efd2e5b46))
+
 ## [0.85.18](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.17...pgstore%2Fv0.85.18) (2026-12-23)
 
 ### Dependencies
