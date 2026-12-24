@@ -40,16 +40,21 @@ const SQLStateVersionType = "LM002"
 
 // VersionTypeMessage and VersionTypeRemedy are what a refusal of a version
 // column of a type other than the catalog's int4, or a domain over it, says.
-// Converting the column without USING, or through a cast in USING, runs
-// the cast from its type, which that type's owner writes and may replace at
-// any time: the remedy reads the version with no cast — the type's output
-// prints it — and converts with VersionTypeConvert and that number written
-// as a literal, which runs none of the type's code.
+// Nothing of the table is of use to its owner then: what the column shows is
+// that type's output, which the type's owner chooses (an enum's labels, by
+// ALTER TYPE ... RENAME VALUE), and converting the column runs that type's
+// casts, in USING or to check again a constraint or foreign key over it. The
+// remedy takes the version from outside the database and replaces the table
+// with VersionTypeReplace, which reads no value and converts none.
 const (
 	VersionTypeMessage = "is of a type other than pg_catalog.int4"
-	VersionTypeConvert = "ALTER TABLE " + VersionTable + " ALTER COLUMN " + VersionColumn + " TYPE pg_catalog.int4 USING "
-	VersionTypeRemedy  = "as its owner, read the version with SELECT " + VersionColumn + " FROM ONLY " + VersionTable +
-		", with no cast, then " + VersionTypeConvert + "that number written as a literal, which runs no cast of the column's type, then migrate again"
+	VersionTypeReplace = "DROP TABLE " + VersionTable + " CASCADE; " +
+		"CREATE TABLE " + VersionTable + " (" + VersionColumn + " pg_catalog.int4 NOT NULL PRIMARY KEY); " +
+		"INSERT INTO " + VersionTable + " VALUES "
+	VersionTypeRemedy = "neither read nor convert the column, whose type's owner chooses what it shows and what a conversion runs: " +
+		"take the version of the last migration the store has had from the pgstore release that last migrated it, " +
+		"then, as the table's owner and in one transaction, " + VersionTypeReplace + "(that version), " +
+		"which also drops the views and foreign keys over the table, then migrate again, granting the runtime roles"
 )
 
 // TyptypeDomain is pg_type.typtype of a domain.
@@ -187,29 +192,39 @@ const VersionTableShape = `c.relkind OPERATOR(pg_catalog.=) '` + RelkindTable + 
 const WriteAllDataRole = "pg_write_all_data"
 
 // writeAllDataMembers is, for the version table as pg_class c, the roles
-// pg_roles w holding a privilege on it, at the table's level or a
-// column's, as a grantee or through the privileges of one it inherits
-// from — the runtime roles, which read it, and the login roles serving as
-// a runtime group role — other than its owner, a superuser and
-// WriteAllDataRole itself, that are members of WriteAllDataRole: each may
-// write the version as a grant on the table would let it. A privilege given
-// to PUBLIC makes no role one, and neither does a membership that only
-// administers a grantee (ADMIN OPTION alone, which a CREATEROLE role holds
-// on the roles it creates), which carries none of its privileges. A member
-// holding no privilege on the table, such as a managed service's
-// administrative role, is not one: it is no role the store is served as,
-// and its operator may not revoke the membership. It is no row where there
-// is no such role.
+// pg_roles w that may act as one holding a privilege on it, at the table's
+// level or a column's — the runtime roles, which read it, and the login
+// roles serving as a runtime group role, whether they inherit from it or SET
+// ROLE to it (canSetRole), or to a role inheriting from it — other than its
+// owner, a superuser and WriteAllDataRole itself, that are members of
+// WriteAllDataRole: each may write the version as a grant on the table would
+// let it. A privilege given to PUBLIC makes no role one, and neither does a
+// membership that only administers a grantee (ADMIN OPTION alone, which a
+// CREATEROLE role holds on the roles it creates), which carries none of its
+// privileges, nor one of a superuser, which holds every role's. A member
+// that may act as no grantee, such as a managed service's administrative
+// role, is not one: it is no role the store is served as, and its operator
+// may not revoke the membership. It is no row where there is no such role.
 const writeAllDataMembers = `pg_catalog.pg_roles w
      WHERE w.oid OPERATOR(pg_catalog.<>) c.relowner AND NOT w.rolsuper
        AND w.oid OPERATOR(pg_catalog.<>) pg_catalog.to_regrole('` + WriteAllDataRole + `')::pg_catalog.oid
+       AND pg_catalog.pg_has_role(w.oid, pg_catalog.to_regrole('` + WriteAllDataRole + `')::pg_catalog.oid, 'MEMBER')
        AND EXISTS (SELECT FROM (SELECT wx.grantee FROM pg_catalog.aclexplode(c.relacl) wx
               UNION SELECT wy.grantee FROM pg_catalog.pg_attribute wa, pg_catalog.aclexplode(wa.attacl) wy
-               WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid) wg
+               WHERE wa.attrelid OPERATOR(pg_catalog.=) c.oid) wg, pg_catalog.pg_roles wr
             WHERE wg.grantee OPERATOR(pg_catalog.<>) ` + ACLPublicGrantee + `::pg_catalog.oid
-              AND wg.grantee OPERATOR(pg_catalog.<>) c.relowner
-              AND pg_catalog.pg_has_role(w.oid, wg.grantee, 'USAGE'))
-       AND pg_catalog.pg_has_role(w.oid, pg_catalog.to_regrole('` + WriteAllDataRole + `')::pg_catalog.oid, 'MEMBER')`
+              AND wg.grantee OPERATOR(pg_catalog.<>) c.relowner AND NOT wr.rolsuper
+              AND pg_catalog.pg_has_role(wr.oid, wg.grantee, 'USAGE')
+              AND pg_catalog.pg_has_role(w.oid, wr.oid, ` + canSetRole + `))`
+
+// setOptionVersion is server_version_num of PostgreSQL 16, the first whose
+// memberships may leave SET ROLE out, and canSetRole the privilege
+// pg_has_role takes for a role that may SET ROLE to another, itself among
+// them: SET there, and before it MEMBER, since every membership allowed it.
+const (
+	setOptionVersion = "160000"
+	canSetRole       = `CASE WHEN pg_catalog.current_setting('server_version_num')::pg_catalog.int4 OPERATOR(pg_catalog.>=) ` + setOptionVersion + ` THEN 'SET' ELSE 'MEMBER' END`
+)
 
 // ACLPublicGrantee is aclexplode's grantee of a privilege given to PUBLIC,
 // every role.
@@ -217,108 +232,62 @@ const ACLPublicGrantee = "0"
 
 // VersionTableGrantees is, for the version table as pg_class c, the roles
 // other than its owner holding a privilege on it other than SELECT, at the
-// table's level or a column's, or, granted one, through a membership of
-// WriteAllDataRole, comma-separated and quoted as REVOKE takes them, PUBLIC
-// as itself, each told apart by its name in the catalog and written with
-// the characters that could disguise it escaped (escapedName); NULL when
-// there is none. Every name is the catalog's, in
-// full.
+// table's level or a column's, or, able to act as one granted it, through a
+// membership of WriteAllDataRole, comma-separated and quoted as REVOKE takes
+// them, PUBLIC as itself, each written in ASCII alone (escapedName); NULL
+// when there is none. Every name is the catalog's, in full.
 const VersionTableGrantees = `(SELECT pg_catalog.string_agg(e.name, ', ' ORDER BY e.name) FROM (
-  SELECT ` + escapedName + ` AS name FROM (SELECT DISTINCT d.name FROM (
-    SELECT CASE WHEN p.grantee OPERATOR(pg_catalog.=) ` + ACLPublicGrantee + `::pg_catalog.oid THEN 'PUBLIC'
-      ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.grantee)) END AS name
-      FROM (SELECT x.grantee, x.privilege_type FROM pg_catalog.aclexplode(c.relacl) x
-            UNION ALL
-            SELECT y.grantee, y.privilege_type FROM pg_catalog.pg_attribute a, pg_catalog.aclexplode(a.attacl) y
-             WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid) p
-     WHERE p.grantee OPERATOR(pg_catalog.<>) c.relowner
-       AND p.privilege_type OPERATOR(pg_catalog.<>) '` + PrivilegeSelect + `'
-    UNION ALL
-    SELECT pg_catalog.quote_ident(w.rolname::pg_catalog.text) FROM ` + writeAllDataMembers + `) d) g) e)`
+  SELECT CASE WHEN g.role OPERATOR(pg_catalog.=) ` + ACLPublicGrantee + `::pg_catalog.oid THEN 'PUBLIC' ELSE ` + escapedName + ` END AS name
+    FROM (SELECT u.role, pg_catalog.pg_get_userbyid(u.role) AS name FROM (SELECT DISTINCT d.role FROM (
+      SELECT p.grantee AS role
+        FROM (SELECT x.grantee, x.privilege_type FROM pg_catalog.aclexplode(c.relacl) x
+              UNION ALL
+              SELECT y.grantee, y.privilege_type FROM pg_catalog.pg_attribute a, pg_catalog.aclexplode(a.attacl) y
+               WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid) p
+       WHERE p.grantee OPERATOR(pg_catalog.<>) c.relowner
+         AND p.privilege_type OPERATOR(pg_catalog.<>) '` + PrivilegeSelect + `'
+      UNION ALL
+      SELECT w.oid FROM ` + writeAllDataMembers + `) d) u) g) e)`
 
-// The code points escapedName writes as escapes: the control characters
-// C0 up to controlC0Last, DEL from controlDelete and C1 up to
-// controlC1Last; the backslash, backslashCode, which begins an escape, so
-// that no name renders as another's; and the format and separator
-// characters that reorder or break the text around them — the left-to-right
-// and right-to-left marks (formatMarksFirst to formatMarksLast), the line
-// and paragraph separators and the bidirectional embeddings and overrides
-// (separatorsFirst to separatorsLast), the bidirectional isolates
-// (isolatesFirst to isolatesLast), and the byte order mark (byteOrderMark).
-// A code point up to latin1Last is written \x and two hexadecimal digits
-// (byteHexWidth), any other \u and four (wideHexWidth). The backslash is
-// chr(backslashCode), so no string literal depends on
-// standard_conforming_strings.
+// The bytes escapedName writes as escapes: the control characters up to
+// controlLast, every byte from controlDelete, which is DEL, on, so each past
+// ASCII, and the backslash, backslashCode, which begins an escape, so that
+// no name renders as another's. An escape is \x and two hexadecimal digits
+// (byteHexWidth); the backslash is chr(backslashCode), so no string literal
+// depends on standard_conforming_strings. quoteCode is the double quote,
+// which a quoted name doubles, and byteMask takes the sign off a "char" read
+// as an int4.
 const (
-	controlC0Last    = "31"
-	controlDelete    = "127"
-	controlC1Last    = "159"
-	backslashCode    = "92"
-	formatMarksFirst = "8206"
-	formatMarksLast  = "8207"
-	separatorsFirst  = "8232"
-	separatorsLast   = "8238"
-	isolatesFirst    = "8294"
-	isolatesLast     = "8297"
-	byteOrderMark    = "65279"
-	latin1Last       = "255"
-	byteHexWidth     = "2"
-	wideHexWidth     = "4"
+	controlLast   = "31"
+	quoteCode     = "34"
+	backslashCode = "92"
+	controlDelete = "127"
+	byteMask      = "255"
+	byteHexWidth  = "2"
 )
 
-// encodingUTF8 and encodingSQLASCII are getdatabaseencoding() of a
-// database in UTF8, and of one that declares no encoding, whose characters
-// are bytes; asciiLast is the last code point of ASCII. encodingHex is the
-// format encode() writes bytes in, two hexadecimal digits each, which
-// hexBytePattern matches one at a time.
-const (
-	encodingUTF8     = "UTF8"
-	encodingSQLASCII = "SQL_ASCII"
-	asciiLast        = "127"
-	encodingHex      = "hex"
-	hexBytePattern   = "(..)"
-)
-
-// escapedName is the grantee name g.name with each character escapedName's
-// code points name written as an escape of its code in hexadecimal, so a
-// name a role chose carries no line break, terminal escape or reordering
+// escapedName is the role name g.name, of the catalog's type name, quoted
+// where quote_ident would quote it and written in ASCII alone, each byte
+// that is not a printable ASCII character as an escape: so a name a role
+// chose carries no line break, terminal escape, reordering or look-alike
 // into a refusal, the guard's hint and Run's and CheckSchema's errors alike,
-// and no two names render alike. ascii() gives a character's code point only
-// in UTF8 and in a single-byte encoding: in another multibyte one it fails
-// on any character past ASCII, and in SQL_ASCII it gives a byte, whose
-// escape alone would split a character in two. There, every character past
-// ASCII is written as its bytes in the database's encoding, each \x and two
-// hexadecimal digits, so the name reaches the client in ASCII alone, and an
-// ASCII character is escaped as anywhere else. Every name is the catalog's,
-// in full.
-const escapedName = `(SELECT pg_catalog.string_agg(
-      CASE WHEN s.c IS NULL
-        THEN pg_catalog.regexp_replace(
-          pg_catalog.encode(pg_catalog.convert_to(s.ch, pg_catalog.getdatabaseencoding()), '` + encodingHex + `'),
-          '` + hexBytePattern + `', pg_catalog.chr(` + backslashCode + `) OPERATOR(pg_catalog.||) pg_catalog.chr(` + backslashCode + `)
-            OPERATOR(pg_catalog.||) 'x' OPERATOR(pg_catalog.||) pg_catalog.chr(` + backslashCode + `) OPERATOR(pg_catalog.||) '1', 'g')
-        WHEN s.c OPERATOR(pg_catalog.<=) ` + controlC0Last + `
-             OR (s.c OPERATOR(pg_catalog.>=) ` + controlDelete + ` AND s.c OPERATOR(pg_catalog.<=) ` + controlC1Last + `)
-             OR s.c OPERATOR(pg_catalog.=) ` + backslashCode + `
-             OR (s.c OPERATOR(pg_catalog.>=) ` + formatMarksFirst + ` AND s.c OPERATOR(pg_catalog.<=) ` + formatMarksLast + `)
-             OR (s.c OPERATOR(pg_catalog.>=) ` + separatorsFirst + ` AND s.c OPERATOR(pg_catalog.<=) ` + separatorsLast + `)
-             OR (s.c OPERATOR(pg_catalog.>=) ` + isolatesFirst + ` AND s.c OPERATOR(pg_catalog.<=) ` + isolatesLast + `)
-             OR s.c OPERATOR(pg_catalog.=) ` + byteOrderMark + `
-        THEN CASE WHEN s.c OPERATOR(pg_catalog.<=) ` + latin1Last + `
-          THEN pg_catalog.chr(` + backslashCode + `) OPERATOR(pg_catalog.||) 'x' OPERATOR(pg_catalog.||)
-            pg_catalog.lpad(pg_catalog.to_hex(s.c), ` + byteHexWidth + `, '0')
-          ELSE pg_catalog.chr(` + backslashCode + `) OPERATOR(pg_catalog.||) 'u' OPERATOR(pg_catalog.||)
-            pg_catalog.lpad(pg_catalog.to_hex(s.c), ` + wideHexWidth + `, '0') END
-        ELSE s.ch END, '' ORDER BY s.i)
-    FROM (SELECT n.i, pg_catalog.substr(g.name, n.i, 1) AS ch,
-            CASE WHEN pg_catalog.getdatabaseencoding() OPERATOR(pg_catalog.=) '` + encodingUTF8 + `'
-                   OR (pg_catalog.getdatabaseencoding() OPERATOR(pg_catalog.<>) '` + encodingSQLASCII + `'
-                     AND pg_catalog.pg_encoding_max_length(pg_catalog.pg_char_to_encoding(pg_catalog.getdatabaseencoding())) OPERATOR(pg_catalog.=) 1)
-                 THEN pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1))
-                 WHEN pg_catalog.octet_length(pg_catalog.substr(g.name, n.i, 1)) OPERATOR(pg_catalog.=) 1
-                 THEN CASE WHEN pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1)) OPERATOR(pg_catalog.<=) ` + asciiLast + `
-                   THEN pg_catalog.ascii(pg_catalog.substr(g.name, n.i, 1)) END END AS c
-            FROM pg_catalog.generate_series(1, pg_catalog.length(g.name)) AS n (i)) s)`
+// no two names render alike, and every client encoding can take it. It reads
+// the name a byte at a time, by subscript, since a role's name is in the
+// encoding of the database it was named in, whichever that was: any function
+// that reads it as text in this one's may fail on it, and the refusal with
+// it. Every name is the catalog's, in full.
+const escapedName = `(SELECT q.quote OPERATOR(pg_catalog.||) pg_catalog.string_agg(
+      CASE WHEN b.code OPERATOR(pg_catalog.<=) ` + controlLast + ` OR b.code OPERATOR(pg_catalog.>=) ` + controlDelete + `
+             OR b.code OPERATOR(pg_catalog.=) ` + backslashCode + `
+        THEN pg_catalog.chr(` + backslashCode + `) OPERATOR(pg_catalog.||) 'x' OPERATOR(pg_catalog.||)
+          pg_catalog.lpad(pg_catalog.to_hex(b.code), ` + byteHexWidth + `, '0')
+        WHEN b.code OPERATOR(pg_catalog.=) ` + quoteCode + ` THEN '""'
+        ELSE pg_catalog.chr(b.code) END, '' ORDER BY b.i) OPERATOR(pg_catalog.||) q.quote
+    FROM (SELECT n.i, (g.name)[n.i]::pg_catalog.int4 OPERATOR(pg_catalog.&) ` + byteMask + ` AS code
+            FROM pg_catalog.generate_series(0, pg_catalog.octet_length(g.name::pg_catalog.text) OPERATOR(pg_catalog.-) 1) AS n (i)) b,
+         (SELECT CASE WHEN pg_catalog.quote_ident(g.name::pg_catalog.text) OPERATOR(pg_catalog.=) g.name::pg_catalog.text
+            THEN '' ELSE '"' END AS quote) q
+   GROUP BY q.quote)`
 
 // SQLVersionTableGrantees is VersionTableGrantees of the table named $1,
 // in one row: NULL when there is no such table either.
@@ -329,15 +298,23 @@ const SQLVersionTableGrantees = `SELECT (SELECT ` + VersionTableGrantees + ` FRO
 // version table names after NotOwnerRemedy.
 const GranteesNamed = "the roles holding more than SELECT on it: "
 
+// GranteesUnnamed begins, in place of GranteesNamed, why they could not be
+// named.
+const GranteesUnnamed = "the roles holding more than SELECT on it could not be named: "
+
 // MaintainRole is the predefined role whose members may VACUUM, ANALYZE,
 // CLUSTER, REINDEX and LOCK every relation, a store table included, with no
 // grant on it (PostgreSQL 17 and later).
 const MaintainRole = "pg_maintain"
 
 // Grantees is what a refusal of the version table appends to
-// NotOwnerRemedy for names, VersionTableGrantees read: nothing when it is
-// nil.
-func Grantees(names *string) string {
+// NotOwnerRemedy for names, VersionTableGrantees read, or for err, the
+// failure to read them, which leaves the refusal standing: nothing when both
+// are nil.
+func Grantees(names *string, err error) string {
+	if err != nil {
+		return "; " + GranteesUnnamed + err.Error()
+	}
 	if names == nil {
 		return ""
 	}

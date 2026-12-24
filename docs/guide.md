@@ -1591,9 +1591,9 @@ stands in for the catalog's in a migration.
   foreign key referencing it, a type it is a typed table of, unlogged, a
   replica identity other than its primary key, a
   privilege other than `SELECT` another role holds on it, or a role granted
-  it — a runtime role, or a login serving as a runtime group role — that is
-  a member of `pg_write_all_data`, which writes every table with no grant
-  on it), whose code would
+  it — a runtime role, or a login serving as a runtime group role, by
+  inheritance or by `SET ROLE` — that is a member of `pg_write_all_data`,
+  which writes every table with no grant on it), whose code would
   run as the role migrating, or which would let another role change or
   remove the version. On the version table it creates, `ddl.Setup` takes
   back every privilege but `SELECT` that the migrating role's default
@@ -1611,7 +1611,9 @@ stands in for the catalog's in a migration.
   other roles' privileges on it, `CASCADE` from a role that granted them
   onward, and take back a membership of `pg_write_all_data`
   (`REVOKE pg_write_all_data FROM ...`). The refusal names the roles
-  holding more than `SELECT` on it, those members among them.
+  holding more than `SELECT` on it, those members among them, each in ASCII:
+  a byte of a name past it, a control character or a backslash is `\x` and
+  two hexadecimal digits.
   `migrate.Run` takes back itself what the
   runtime roles it grants (`Options.RuntimeRoles`) hold on it but `SELECT`,
   before it checks the table. An empty `limes.schema_version` beside a
@@ -1672,7 +1674,10 @@ stands in for the catalog's in a migration.
   `ErrSchemaRefused` for a store at that version that `migrate.Run` would
   refuse: a version table not as `ddl.Setup` made it, a version column of
   a type other than `int4` or a domain over it (not read), or a table or
-  sequence left unlogged. `ReadSchemaVersion` reports both numbers (`Applied`, `Expected`), with no
+  sequence left unlogged. Do not take the version from a column of another
+  type, nor convert it: that type's owner chooses what it shows and what the
+  conversion runs. Replace the table as the refusal says, with the version of
+  the pgstore release that last migrated the store. `ReadSchemaVersion` reports both numbers (`Applied`, `Expected`), with no
   more than SELECT on the version table.
 
 **Another migration tool.** Hand it the steps from `pgstore/migrate/ddl`,
