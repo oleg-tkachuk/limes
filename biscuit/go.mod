@@ -13,9 +13,9 @@ toolchain go1.27.5
 replace github.com/oleg-tkachuk/limes => ../
 
 require (
-	github.com/eclipse-biscuit/biscuit-go/v2 v2.2.2
-	github.com/oleg-tkachuk/limes v0.188.0
+	github.com/eclipse-biscuit/biscuit-go/v2 v2.2.3
+	github.com/oleg-tkachuk/limes v0.188.1
 	google.golang.org/protobuf v1.36.12
 )
 
-require golang.org/x/text v0.44.0 // indirect
+require golang.org/x/text v0.45.0 // indirect

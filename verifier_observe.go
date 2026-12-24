@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"time"
 	"uuid"
+
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 )
 
 // Messages of the verifier's log lines.
@@ -76,10 +78,10 @@ func grantAttrs(op VerifierOperation, cap *grant) []slog.Attr {
 	}
 	attrs = append(attrs,
 		slog.String(logKeyCapability, cap.ID.String()),
-		slog.String(logKeyIssuer, cap.Issuer),
-		slog.String(logKeyKeyID, cap.kid),
-		slog.String(logKeyTenant, cap.Subject.TenantID.String()),
-		slog.String(logKeySubject, cap.Subject.Subject))
+		logsafe.String(logKeyIssuer, cap.Issuer),
+		logsafe.String(logKeyKeyID, cap.kid),
+		logsafe.String(logKeyTenant, cap.Subject.TenantID.String()),
+		logsafe.String(logKeySubject, cap.Subject.Subject))
 	if cap.ParentID != uuid.Nil() {
 		attrs = append(attrs, slog.String(logKeyParent, cap.ParentID.String()))
 	}

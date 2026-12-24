@@ -38,7 +38,7 @@ and `.taskrc.yml` has every run load it from there, so no `task` command
 fetches it. Move the pin and its lock together, and only this way:
 
 ```bash
-task tasklib:bump VERSION=<tag>
+task tasklib:bump TASKLIB_VERSION=<tag>
 ```
 
 `task tasklib:check`, part of the gate, fails when the two have come

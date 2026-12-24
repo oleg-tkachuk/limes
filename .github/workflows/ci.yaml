@@ -37,14 +37,14 @@ concurrency:
 # with no commit of ours in between.
 env:
   # renovate: datasource=github-releases depName=go-task/task
-  TASK_VERSION: "3.54.0"
+  TASK_VERSION: "3.55.0"
   # The SHA256 of that release's task_linux_amd64.tar.gz, from its
   # task_checksums.txt: setup-task refuses an archive that does not match,
   # so a release replaced under the same tag fails the run. Renovate moves
   # TASK_VERSION alone; a bump fails here until this follows it.
-  TASK_SHA256: "680859dbb4d881a9c72d4d9a8f510825450849af8567deacd7302c01124416fb"
+  TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
   # renovate: datasource=pypi depName=zizmor
-  ZIZMOR_VERSION: "1.30.1"
+  ZIZMOR_VERSION: "1.33.1"
   # The newest patch of the oldest Go the module supports: the `go` directive
   # in go.mod, which is what binds a consumer. The floor job checks they agree.
   # renovate: datasource=golang-version depName=go-floor
@@ -118,7 +118,7 @@ jobs:
       # the standard library this module is built with.
       - name: Set up Go
         id: go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           # The cache below replaces setup-go's, which only main should write.
@@ -191,7 +191,7 @@ jobs:
 
       - name: Set up Go
         id: go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -246,7 +246,7 @@ jobs:
 
       - name: Set up Go
         id: go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: pgstore/go.mod
           cache: false
@@ -297,7 +297,7 @@ jobs:
 
       - name: Set up Go
         id: go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: examples/go.mod
           cache: false
@@ -344,7 +344,7 @@ jobs:
       contents: read
     services:
       redis:
-        image: redis:8.10.2-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0
+        image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
         ports:
           - 6379:6379
         options: >-
@@ -360,7 +360,7 @@ jobs:
 
       - name: Set up Go
         id: go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: redisreplay/go.mod
           cache: false
@@ -420,7 +420,7 @@ jobs:
 
       - name: Set up Go
         id: go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_FLOOR_VERSION }}
           cache: false
@@ -520,7 +520,7 @@ jobs:
 
       - name: Set up Go
         id: go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -587,7 +587,7 @@ jobs:
 
       - name: Set up Go
         id: go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -681,7 +681,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
