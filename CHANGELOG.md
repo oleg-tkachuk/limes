@@ -2,6 +2,13 @@
 
 Every release of the limes module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.188.5](https://github.com/oleg-tkachuk/limes/compare/v0.188.4...v0.188.5) (2026-12-26)
+
+### Bug Fixes
+
+* **deps:** update module github.com/lestrrat-go/jwx/v4 to v4.8.0 ([c3d41d8](https://github.com/oleg-tkachuk/limes/commit/c3d41d8a61780980f3975709c55089e2a5effa25))
+* **deps:** update module github.com/lestrrat-go/jwx/v4 to v4.8.0 ([#1177](https://github.com/oleg-tkachuk/limes/issues/1177)) ([f2e6323](https://github.com/oleg-tkachuk/limes/commit/f2e63233c27a5a17f7f30587638929fd8feb56ca))
+
 ## [0.188.4](https://github.com/oleg-tkachuk/limes/compare/v0.188.3...v0.188.4) (2026-12-24)
 
 ### Bug Fixes
