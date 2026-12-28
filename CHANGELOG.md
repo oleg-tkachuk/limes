@@ -2,6 +2,13 @@
 
 Every release of the limes module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.188.6](https://github.com/oleg-tkachuk/limes/compare/v0.188.5...v0.188.6) (2026-12-28)
+
+### Bug Fixes
+
+* **deps:** update module github.com/jackc/pgx/v5 to v5.14.0 ([3c8851a](https://github.com/oleg-tkachuk/limes/commit/3c8851ae89238bc357df0b61147935dda845659a))
+* **deps:** update module github.com/jackc/pgx/v5 to v5.14.0 ([#1179](https://github.com/oleg-tkachuk/limes/issues/1179)) ([219ff6a](https://github.com/oleg-tkachuk/limes/commit/219ff6a46e9fca44ad1895c85561b9dff0f57bab))
+
 ## [0.188.5](https://github.com/oleg-tkachuk/limes/compare/v0.188.4...v0.188.5) (2026-12-26)
 
 ### Bug Fixes
