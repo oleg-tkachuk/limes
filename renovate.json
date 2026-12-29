@@ -1,13 +1,13 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", ":dependencyDashboard", "github>oleg-tkachuk/taskfiles//renovate/tasklib"],
+  "extends": ["config:recommended", ":dependencyDashboard"],
   "labels": ["dependencies"],
   "description": [
     "Go and npm: minor/patch only, grouped into one PR per manager per month. Majors, Node's included, are crossed by hand, per the upstream CHANGELOG.",
     "Vulnerability remediation is ungrouped and unscheduled — it should not wait for the monthly window.",
     "A release is proposed only once it is three days old: a compromised or broken one is usually pulled within that window. No pull request is opened before then (internalChecksFilter), and Renovate merges its own once green; auto-merge.yaml leaves Renovate's pull requests to it.",
     "The tools the workflows pin carry a `# renovate:` comment naming their datasource; Node is read from .github/ci/.node-version.",
-    "The shared task library's tag is found in Taskfile.yaml by the library's own preset. Renovate moves the tag and cannot refresh the lock under .task/remote, so that pull request is red and is not merged until `task --yes --offline=false --download tasklib:lock` has been run on its branch and the result pushed."
+    "The shared task library is not Renovate's: it can move the tag in Taskfile.yaml and cannot refresh the lock under .task/remote, so its pull request would load nothing. .github/workflows/tasklib.yaml proposes both together."
   ],
   "enabledManagers": ["github-actions", "gomod", "npm", "nodenv", "custom.regex"],
   "customManagers": [
@@ -16,6 +16,16 @@
       "description": "A tool version pinned in a workflow's env, under a `# renovate: datasource=… depName=…` comment.",
       "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
       "matchStrings": ["# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)\\s+[A-Z_]+: \"?(?<currentValue>[^\"\\s]+)\"?"]
+    },
+    {
+      "customType": "regex",
+      "description": "Task's version and its archive's checksum, moved together. The version is written without the v its tag has, which setup-task adds and the datasource needs to find the checksum.",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["TASK_VERSION: \"(?<currentValue>[^\"\\s]+)\"\\n  TASK_SHA256: \"(?<currentDigest>[a-f0-9]{64})\""],
+      "depNameTemplate": "go-task/task",
+      "datasourceTemplate": "github-release-attachments",
+      "currentValueTemplate": "v{{{currentValue}}}",
+      "autoReplaceStringTemplate": "TASK_VERSION: \"{{{replace '^v' '' newValue}}}\"\n  TASK_SHA256: \"{{{newDigest}}}\""
     }
   ],
   "postUpdateOptions": ["gomodTidyAll"],

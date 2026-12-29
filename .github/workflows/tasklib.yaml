@@ -1,0 +1,63 @@
+name: Task library
+
+# Once a week, the shared task library's newest release that is three days
+# old is proposed as a pull request that moves its pin in Taskfile.yaml and
+# its lock under .task/remote together. Renovate, which proposes every other
+# update, cannot: the hosted app runs no command, so its pull request moved
+# the pin alone and every job that runs a task failed on it. See
+# .github/ci/tasklib-update.ts. The pull request changes what CI runs, so
+# auto-merge.yaml leaves it to a person.
+#
+# It acts through AUTOMERGE_TOKEN, never GITHUB_TOKEN: a branch pushed with
+# GITHUB_TOKEN would get no CI (auto-merge.yaml).
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: tasklib
+  cancel-in-progress: false
+
+env:
+  # As in ci.yaml, which says what the checksum is for.
+  TASK_VERSION: "3.55.0"
+  TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
+
+jobs:
+  update:
+    name: Propose the task library's newest release
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    # AUTOMERGE_TOKEN lives in this environment, which only main may deploy
+    # to (auto-merge.yaml).
+    environment: automerge
+    permissions:
+      contents: read # the checkout; the push and the pull request act through AUTOMERGE_TOKEN
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the CI scripts
+        uses: ./.github/actions/setup-ci
+
+      - name: Set up Task
+        uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: ${{ env.TASK_VERSION }}
+          checksum: ${{ env.TASK_SHA256 }}
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Propose the update
+        env:
+          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: node .github/ci/tasklib-update.ts

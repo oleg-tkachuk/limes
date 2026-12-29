@@ -1,7 +1,7 @@
 // A GitHub that answers from fixed data and records what it was asked, for
 // tests.
 
-import type { ChangedFile, Comparison, GitHub, Job, NewRelease, OpenPullRequest, PullRequest, PullRequestRun, PullRequestText, RunState, WorkflowRun } from "./github.ts";
+import type { ChangedFile, Comparison, GitHub, Job, NewRelease, OpenPullRequest, PullRequest, PullRequestRun, PullRequestText, PublishedRelease, RunState, WorkflowRun } from "./github.ts";
 
 // FakeGitHub is the data a FakeGitHub answers with, and its log.
 export interface FakeData {
@@ -22,6 +22,8 @@ export interface FakeData {
   // this fake was asked to publish; tags, the tags the repository holds.
   released: Set<string>;
   published: NewRelease[];
+  // listed are the releases the repository lists.
+  listed: PublishedRelease[];
   // notes are the bodies of releases by tag, each one released.
   notes: Record<string, string>;
   tags: Set<string>;
@@ -58,6 +60,7 @@ export function fakeData(): FakeData {
     jobs: new Map(),
     released: new Set(),
     published: [],
+    listed: [],
     notes: {},
     tags: new Set(),
     pullsFrom: new Map(),
@@ -138,6 +141,10 @@ class FakeGitHub implements GitHub {
 
   async releaseExists(tag: string): Promise<boolean> {
     return this.data.released.has(tag);
+  }
+
+  async releases(): Promise<PublishedRelease[]> {
+    return this.data.listed;
   }
 
   async releaseNotes(tag: string): Promise<string | undefined> {
