@@ -43,10 +43,10 @@ task tasklib:bump TASKLIB_VERSION=<tag>
 
 `task tasklib:check`, part of the gate, fails when the two have come
 apart. A new library release arrives as a pull request that moved both
-(`.github/workflows/tasklib.yaml`), weekly or when the workflow is run by
-hand; Renovate leaves the library alone, as it cannot run a task. A pin
-moved without its lock loads nothing until the lock follows it. On that
-branch, run:
+(`.github/workflows/tasklib.yaml`), weekly once it is three days old, or
+at once when the workflow is run by hand; Renovate leaves the library
+alone, as it cannot run a task. A pin moved without its lock loads
+nothing until the lock follows it. On that branch, run:
 
 ```bash
 task --yes --offline=false --download tasklib:lock

@@ -8,7 +8,7 @@ import { parse } from "yaml";
 import { fakeData, fakeGitHub, type FakeData } from "./lib/fake-github.ts";
 import type { PublishedRelease } from "./lib/github.ts";
 import { tempRepo, type TempRepo } from "./lib/temp-repo.ts";
-import { BRANCH, MIN_AGE_DAYS, newestDue, pinnedTag, proposeUpdate, withoutTokens } from "./tasklib-update.ts";
+import { BRANCH, MIN_AGE_DAYS, minAgeFor, newestDue, pinnedTag, proposeUpdate, withoutTokens } from "./tasklib-update.ts";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const NOW = new Date("2026-12-28T04:23:00Z");
@@ -32,13 +32,21 @@ describe("pinnedTag", () => {
 });
 
 describe("newestDue", () => {
-  test("the newest by version, not by date", () => assert.equal(newestDue([released("v9.0.1", 4), released("v10.0.0", 30)], NOW), "v10.0.0"));
+  test("the newest by version, not by date", () => assert.equal(newestDue([released("v9.0.1", 4), released("v10.0.0", 30)], NOW, MIN_AGE_DAYS), "v10.0.0"));
   test("one too young waits, and the one before it is due", () => {
-    assert.equal(newestDue([released("v2.0.0", MIN_AGE_DAYS - 0.1), released("v1.9.0", MIN_AGE_DAYS)], NOW), "v1.9.0");
+    assert.equal(newestDue([released("v2.0.0", MIN_AGE_DAYS - 0.1), released("v1.9.0", MIN_AGE_DAYS)], NOW, MIN_AGE_DAYS), "v1.9.0");
   });
   test("no prerelease, and no tag of another form", () => {
-    assert.equal(newestDue([released("v3.0.0-rc.1", 9), released("v3.0.0", 9, true), released("nightly", 9)], NOW), undefined);
+    assert.equal(newestDue([released("v3.0.0-rc.1", 9), released("v3.0.0", 9, true), released("nightly", 9)], NOW, MIN_AGE_DAYS), undefined);
   });
+});
+
+test("only a run by hand does not wait", () => {
+  assert.equal(minAgeFor("workflow_dispatch"), 0);
+  assert.equal(minAgeFor("schedule"), MIN_AGE_DAYS);
+  const { on, jobs } = parse(readFileSync(join(ROOT, ".github/workflows/tasklib.yaml"), "utf8")) as { on: object; jobs: { update: { steps: { env?: Record<string, string> }[] } } };
+  assert.deepEqual(Object.keys(on), ["schedule", "workflow_dispatch"]);
+  assert.equal(jobs.update.steps.at(-1)?.env?.EVENT, "${{ github.event_name }}");
 });
 
 test("the bump's environment holds no token", () => {
@@ -69,10 +77,11 @@ describe("proposeUpdate", () => {
   });
   after(() => repos.forEach((r) => r.cleanup()));
 
-  const propose = () =>
+  const propose = (minAgeDays = MIN_AGE_DAYS) =>
     proposeUpdate({
       root: repo.dir,
       now: NOW,
+      minAgeDays,
       github: fakeGitHub(data),
       library: fakeGitHub(library),
       bump: async (tag) => {
@@ -100,6 +109,19 @@ describe("proposeUpdate", () => {
     library.listed = [released("v1.1.0", 1), released("v1.0.0", 50)];
     assert.equal(await propose(), undefined);
     assert.deepEqual([bumped, pushed, data.createdPulls], [[], [], []]);
+  });
+
+  test("proposes a release published today when it need not wait", async () => {
+    library.listed = [released("v1.2.0", 0), released("v1.1.0", 5)];
+    await propose(0);
+    assert.deepEqual(bumped, ["v1.2.0"]);
+  });
+
+  test("leaves a pull request that proposes a newer release alone", async () => {
+    data.pullsFrom.set(BRANCH, 7);
+    data.contents[`${BRANCH}:Taskfile.yaml`] = taskfile("v1.2.0");
+    assert.equal(await propose(), 7);
+    assert.deepEqual([bumped, pushed, data.editedPulls], [[], [], []]);
   });
 
   test("leaves a pull request that proposes it already alone", async () => {
