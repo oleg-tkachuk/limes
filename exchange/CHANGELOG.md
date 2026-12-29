@@ -2,6 +2,21 @@
 
 Every release of the exchange module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.30.0](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.29.0...exchange%2Fv0.30.0) (2026-12-29)
+
+### ⚠ BREAKING CHANGES
+
+* **exchange:** the 503 for limes.ErrOutcomeUnknown carries no
+  Retry-After, and Error.RetryAfter is zero.
+
+### Bug Fixes
+
+* **exchange:** send no Retry-After for an unknown outcome ([acd0c1e](https://github.com/oleg-tkachuk/limes/commit/acd0c1ed3a57a133ae5c7f28953dd709dd52ed21))
+
+### Dependencies
+
+* require limes v0.190.0
+
 ## [0.29.0](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.8...exchange%2Fv0.29.0) (2026-12-29)
 
 ### ⚠ BREAKING CHANGES

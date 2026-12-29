@@ -2,6 +2,24 @@
 
 Every release of the limes module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.190.0](https://github.com/oleg-tkachuk/limes/compare/v0.189.0...v0.190.0) (2026-12-29)
+
+### ⚠ BREAKING CHANGES
+
+* Reissue and a repeat under an ID return ErrUnknownTenant,
+  ErrTenantDeleted or ErrTenantGone for a tenant that can no longer be minted
+  for. Issue and Delegate naming an ID are ErrInvalidConfig over a store that
+  is no RecordReader.
+
+### Bug Fixes
+
+* keep an upstream's answer that arrives past LookupTimeout ([a067a5c](https://github.com/oleg-tkachuk/limes/commit/a067a5c418274b9cebc9426e9d2d7f369061113b))
+* sign no capability on record again for a closed tenant ([202bf44](https://github.com/oleg-tkachuk/limes/commit/202bf44f5e819c4168521a527bf6778003b4c2a4))
+
+### Contract
+
+* sign no capability on record again for a closed tenant
+
 ## [0.189.0](https://github.com/oleg-tkachuk/limes/compare/v0.188.6...v0.189.0) (2026-12-29)
 
 ### ⚠ BREAKING CHANGES

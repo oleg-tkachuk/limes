@@ -2,6 +2,22 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.87.0](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.86.0...pgstore%2Fv0.87.0) (2026-12-29)
+
+### ⚠ BREAKING CHANGES
+
+* **pgstore:** Config.CheckTenant also runs in a transaction that records
+  nothing, when an Issuer signs a capability on record again, and must write
+  nothing.
+
+### Bug Fixes
+
+* **pgstore:** ask CheckTenant before a capability is signed again ([3293510](https://github.com/oleg-tkachuk/limes/commit/329351095b3509b7501bf8ae47016d2cab2f76eb))
+
+### Dependencies
+
+* require limes v0.190.0
+
 ## [0.86.0](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.20...pgstore%2Fv0.86.0) (2026-12-29)
 
 ### ⚠ BREAKING CHANGES
