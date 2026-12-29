@@ -14,8 +14,8 @@ import (
 )
 
 // Store implements limes.Store, limes.BiscuitRevocationStore,
-// limes.RevocationLineageLookup, limes.BulkRevoker, limes.ExchangeStore and
-// limes.TenantRecordEraser: capability records, their revocation entries,
+// limes.RevocationLineageLookup, limes.BulkRevoker, limes.ExchangeStore,
+// limes.TenantChecker and limes.TenantRecordEraser: capability records, their revocation entries,
 // the revoked Biscuit copies and the token exchanges.
 type Store struct {
 	conn
@@ -98,10 +98,8 @@ func (s *Store) insert(ctx context.Context, tx pgx.Tx, c limes.Capability, capab
 	if exists {
 		return fmt.Errorf("%w: %s", limes.ErrAlreadyExists, c.ID)
 	}
-	if s.checkTenant != nil {
-		if err := asConsumer(tx, func() error { return s.checkTenant(ctx, tx, c.Subject.TenantID) }); err != nil {
-			return err
-		}
+	if err := s.consumerAdmits(ctx, tx, c.Subject.TenantID); err != nil {
+		return err
 	}
 	depth, parentID, err := childDepth(ctx, tx, c)
 	if err != nil {
@@ -120,6 +118,27 @@ func (s *Store) insert(ctx context.Context, tx pgx.Tx, c limes.Capability, capab
 		nullTime(c.ExpiresAt), depth, capability, issuedBy,
 		nullString(c.ClientID), nullString(onBehalfOf), nullString(req.Session), run, nullString(req.SubjectIssuer))
 	return err
+}
+
+// consumerAdmits is Config.CheckTenant's answer for tenant in tx, nil
+// without one.
+func (s *Store) consumerAdmits(ctx context.Context, tx pgx.Tx, tenant uuid.UUID) error {
+	if s.checkTenant == nil {
+		return nil
+	}
+	return asConsumer(tx, func() error { return s.checkTenant(ctx, tx, tenant) })
+}
+
+// CheckTenant implements limes.TenantChecker: it refuses the tenant Insert
+// would, an erased one with limes.ErrTenantErased and any other with
+// Config.CheckTenant's answer, and records nothing.
+func (s *Store) CheckTenant(ctx context.Context, tenant uuid.UUID) error {
+	return s.inTenantReadTx(ctx, tenant, func(tx pgx.Tx) error {
+		if err := notErased(ctx, tx, tenant); err != nil {
+			return err
+		}
+		return s.consumerAdmits(ctx, tx, tenant)
+	})
 }
 
 // childDepth is c's depth and its parent's id, nil for a root; a child is
