@@ -62,6 +62,15 @@
 // and the proof is refused. An eviction policy would forget live ids, and a
 // forgotten id can be replayed.
 //
+// # Deadlines
+//
+// go-redis leaves a caller's deadline out of its socket reads and writes
+// unless Options.ContextTimeoutEnabled is set: over a Redis that hangs, Seen
+// then returns after Options.ReadTimeout, however short its context, and with
+// no deadline only once every retry has timed out. Set ContextTimeoutEnabled
+// on the client, and keep ReadTimeout and MaxRetries to what a request can
+// wait.
+//
 // # Failover
 //
 // Redis replicates asynchronously, so ids a primary acknowledged and lost

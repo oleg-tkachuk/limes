@@ -328,7 +328,7 @@ tasks:
       # An unset address fails the run rather than skipping it.
       LIMES_REDIS_REQUIRED: "1"
     cmds:
-      - go test -race -count=1 -run '^TestContractOnRedis$' ./...
+      - go test -race -count=1 -run '^(TestContractOnRedis|TestSeenRefusesPastMaxmemory)$' ./...
 
   docs:api:
     desc: "Regenerate docs/api, the API reference, from every public package's doc comments (internal/apidoc), and docs/errors.json from the code table — the unit suites fail while either differs"

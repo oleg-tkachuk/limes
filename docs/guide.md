@@ -453,8 +453,13 @@ A go-redis client sends a script again when its reply is lost; the cache
 knows its own retry, so a valid proof is not refused as replayed by it. A
 Redis out of reach is `limes.ErrStoreUnavailable`, answered 503.
 
-Run Redis with `maxmemory-policy noeviction`. Where a failover replaying
-a proof once matters, keep `Window` short or require server nonces. The key
+Run Redis with `maxmemory-policy noeviction`: past `maxmemory` a new proof
+is refused with `limes.ErrStoreUnavailable`, never accepted unrecorded. Set
+`ContextTimeoutEnabled` in the client's options: without it go-redis ignores
+a request's deadline on the socket, and a Redis that hangs holds the request
+for `ReadTimeout`, and for every retry when it has no deadline. Where a
+failover replaying a proof once matters, keep `Window` short or require
+server nonces. The key
 layout and the clock it decides by are in
 [its reference](api/dpop.md#package-redisreplay).
 
@@ -1782,6 +1787,14 @@ call's first statements and a meter call's `COMMIT` with its last: a
 `BEGIN`, your `Scope` and the `search_path` pin on their own. Any other `DB` — a wrapper
 that embeds a pool among them — pays a round trip each for `BEGIN` and
 `COMMIT`. The store logs which it took when it is built.
+
+By default pgx closes a connection whose call its context cuts off, and the
+first call on a new one costs several times a later one: it connects,
+authenticates and prepares its statements. Under a deadline close to the
+wait for a connection, calls cut off close connections faster than new ones
+warm up, and throughput collapses and stays down while the load lasts. Size
+the pool so that calls wait well under their deadline, and bound how many
+calls wait at once, refusing the rest early.
 
 A role that does not own the tables sees only the rows of the tenant a call
 is scoped to, and none when it is scoped to no tenant; the revocation

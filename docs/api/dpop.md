@@ -821,6 +821,10 @@ The verifiers' clocks must agree to within dpop.ReplayClockSkew. An id is kept u
 
 EntriesPerHolder bounds each holder, and so its rate: an id is kept until its dpop.ReplayEntry.ExpiresAt, at least the window plus dpop.ReplayClockSkew past its check however early the proof is dated, so one holder passes at most EntriesPerHolder proofs over the window plus dpop.ReplayClockSkew — with the defaults 1,000 per 65 s, about 15 a second. Each id is kept with its call's, 27 bytes more, which the bound does not count. Past the bound Seen returns dpop.ErrReplayQuota and logs the holder at WARN. Nothing bounds the holders. Bound the whole cache with Redis's maxmemory and the noeviction policy: past it a write fails, Seen returns the error and the proof is refused. An eviction policy would forget live ids, and a forgotten id can be replayed.
 
+#### Deadlines
+
+go-redis leaves a caller's deadline out of its socket reads and writes unless Options.ContextTimeoutEnabled is set: over a Redis that hangs, Seen then returns after Options.ReadTimeout, however short its context, and with no deadline only once every retry has timed out. Set ContextTimeoutEnabled on the client, and keep ReadTimeout and MaxRetries to what a request can wait.
+
 #### Failover
 
 Redis replicates asynchronously, so ids a primary acknowledged and lost before a replica had them are forgotten when the replica takes over: a proof recorded there can be replayed once, inside its window. Keep dpop.VerifierConfig.Window short, or require server nonces (dpop.VerifierConfig.Nonces), where that matters.

@@ -127,6 +127,56 @@ func TestContractOnRedis(t *testing.T) {
 	})
 }
 
+// A Redis past its maxmemory records no new id, so none is accepted; one it
+// holds is still a replay. Only a real server keeps a maxmemory.
+func TestSeenRefusesPastMaxmemory(t *testing.T) {
+	addr := os.Getenv(redisAddrEnv)
+	if addr == "" {
+		t.Skipf("%s not set", redisAddrEnv)
+	}
+	const (
+		limit  = "maxmemory"
+		policy = "maxmemory-policy"
+	)
+	ctx := context.Background()
+	client := redis.NewClient(&redis.Options{Addr: addr})
+	t.Cleanup(func() { _ = client.Close() })
+	clock := &testClock{now: testEpoch}
+	cache, err := New(Config{Client: client, KeyPrefix: DefaultKeyPrefix + uuid.New().String() + ":", Now: clock.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := fixture{ctx: ctx, cache: cache, clock: clock}
+	held, lapsing := f.entry(), f.entry()
+	lapsing.ExpiresAt = clock.now.Add(time.Second)
+	f.seen(t, held)
+	f.seen(t, lapsing)
+	clock.Advance(time.Second)
+
+	// One byte is less than any server uses.
+	for name, value := range map[string]string{policy: "noeviction", limit: "1"} {
+		before, err := client.ConfigGet(ctx, name).Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := client.ConfigSet(ctx, name, before[name]).Err(); err != nil {
+				t.Errorf("restore %s: %v", name, err)
+			}
+		})
+		if err := client.ConfigSet(ctx, name, value).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// lapsing is there to be removed: a removal must not let the id in.
+	if replay, err := cache.Seen(ctx, f.entry()); replay || !errors.Is(err, limes.ErrStoreUnavailable) {
+		t.Errorf("a new id past maxmemory: Seen = %t, %v; want limes.ErrStoreUnavailable", replay, err)
+	}
+	if !f.seen(t, held) {
+		t.Error("an id held past maxmemory was not a replay")
+	}
+}
+
 func TestNew(t *testing.T) {
 	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
 	t.Cleanup(func() { _ = client.Close() })
