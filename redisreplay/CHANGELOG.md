@@ -2,6 +2,12 @@
 
 Every release of the redisreplay module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.5.1](https://github.com/oleg-tkachuk/limes/compare/redisreplay%2Fv0.5.0...redisreplay%2Fv0.5.1) (2026-12-29)
+
+### Bug Fixes
+
+* **redisreplay:** refuse new proofs past Redis's maxmemory ([8702ec1](https://github.com/oleg-tkachuk/limes/commit/8702ec1672cbcccab50da959df974510b886a3c2))
+
 ## [0.5.0](https://github.com/oleg-tkachuk/limes/compare/redisreplay%2Fv0.4.5...redisreplay%2Fv0.5.0) (2026-12-29)
 
 ### ⚠ BREAKING CHANGES
