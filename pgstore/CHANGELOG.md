@@ -2,6 +2,22 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.86.0](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.20...pgstore%2Fv0.86.0) (2026-12-29)
+
+### ⚠ BREAKING CHANGES
+
+* **pgstore:** a Store write whose commit's answer was lost returns
+  limes.ErrOutcomeUnknown, outcome_unknown, 503, wrapping the driver's
+  error; it returned that error alone, internal, 500.
+
+### Bug Fixes
+
+* **pgstore:** report a record write's lost commit as an unknown outcome ([029c46d](https://github.com/oleg-tkachuk/limes/commit/029c46d3fcbf154cf4b5112af7a16ef0e945f471))
+
+### Dependencies
+
+* require limes v0.189.0
+
 ## [0.85.20](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.85.19...pgstore%2Fv0.85.20) (2026-12-28)
 
 ### Bug Fixes

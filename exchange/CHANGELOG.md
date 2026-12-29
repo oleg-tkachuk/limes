@@ -2,6 +2,23 @@
 
 Every release of the exchange module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.29.0](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.8...exchange%2Fv0.29.0) (2026-12-29)
+
+### ⚠ BREAKING CHANGES
+
+* **exchange:** an outage is answered 503 temporarily_unavailable, not
+  500 server_error. ParseErrorResponse reads temporarily_unavailable at a
+  status other than 429 as ErrTemporarilyUnavailable, not
+  dpop.ErrReplayQuota.
+
+### Features
+
+* **exchange:** answer an outage 503 and configure remote keys ([ca39b76](https://github.com/oleg-tkachuk/limes/commit/ca39b76fb25d06cf3672cefadaff82d99fd8e969))
+
+### Dependencies
+
+* require limes v0.189.0
+
 ## [0.28.8](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.28.7...exchange%2Fv0.28.8) (2026-12-26)
 
 ### Bug Fixes
