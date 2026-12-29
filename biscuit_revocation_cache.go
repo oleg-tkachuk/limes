@@ -81,8 +81,9 @@ func (c *RevocationCache) lookupBiscuitMisses(ctx context.Context, missing []str
 		key, tags = setKey(ids), missing
 	}
 	revoked, at, err := c.copies.GetTagged(ctx, key, func(ctx context.Context) (bool, []string, error) {
+		ctx, end := c.boundLookup(ctx)
 		revoked, err := c.biscuits.IsBiscuitRevoked(ctx, ids)
-		return revoked, tags, err
+		return revoked, tags, end(err)
 	})
 	// A live answer about the set, stale over a failure, does not undo the
 	// revocation of one of its ids that the cache read since.

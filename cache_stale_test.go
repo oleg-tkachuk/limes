@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 )
@@ -322,5 +324,96 @@ func TestRevocationCacheKeepsACopyRevokedThroughItsMissingIDs(t *testing.T) {
 	up.set("", errUpstreamDown)
 	if revoked, err := ask(a, b, last); err != nil || !revoked {
 		t.Errorf("{a,b,c} over a failure = %v, %v; want revoked, as the cache saw the copy revoked", revoked, err)
+	}
+}
+
+// hangingUpstream is an upstream that, once hung, answers no lookup before
+// its context ends.
+type hangingUpstream struct {
+	flakyUpstream
+	hung    atomic.Bool
+	lookups atomic.Int64
+}
+
+func (u *hangingUpstream) IsRevoked(ctx context.Context, id uuid.UUID) (bool, error) {
+	u.lookups.Add(1)
+	if u.hung.Load() {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	return u.flakyUpstream.IsRevoked(ctx, id)
+}
+
+func (u *hangingUpstream) IsBiscuitRevoked(ctx context.Context, _ [][]byte) (bool, error) {
+	return u.IsRevoked(ctx, uuid.Nil())
+}
+
+// An upstream that hangs is ended at LookupTimeout and answered as a
+// failure: by the stale answer while MaxStale allows one, and past it as
+// ErrStoreTimeout to every caller of the one lookup.
+func TestRevocationCacheLookupTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			lookupTimeout = 200 * time.Millisecond
+			callers       = 5
+		)
+		up := &hangingUpstream{}
+		c := newRevocationCache(t, RevocationCacheConfig{
+			Capabilities: up, Biscuits: up, TTL: cacheTTL, MaxStale: cacheMaxStale, LookupTimeout: lookupTimeout,
+			Logger: slog.New(slog.DiscardHandler),
+		})
+		id, copyID := uuid.New(), [][]byte{[]byte("copy")}
+		ask := map[string]func(context.Context) (bool, error){
+			"capability": func(ctx context.Context) (bool, error) { return c.IsRevoked(ctx, id) },
+			"biscuit":    func(ctx context.Context) (bool, error) { return c.IsBiscuitRevoked(ctx, copyID) },
+		}
+		for name, call := range ask {
+			if revoked, err := call(t.Context()); err != nil || revoked {
+				t.Fatalf("%s: %v, %v; want live", name, revoked, err)
+			}
+		}
+		up.hung.Store(true)
+		time.Sleep(cacheTTL)
+		for name, call := range ask {
+			start := time.Now()
+			if revoked, err := call(t.Context()); err != nil || revoked {
+				t.Errorf("%s over a hung upstream: %v, %v; want the stale live answer", name, revoked, err)
+			}
+			if took := time.Since(start); took != lookupTimeout {
+				t.Errorf("%s over a hung upstream took %s, want %s", name, took, lookupTimeout)
+			}
+		}
+		time.Sleep(cacheMaxStale)
+		for name, call := range ask {
+			before, start := up.lookups.Load(), time.Now()
+			errs := make(chan error, callers)
+			for range callers {
+				go func() {
+					_, err := call(t.Context())
+					errs <- err
+				}()
+			}
+			for range callers {
+				if err := <-errs; !errors.Is(err, ErrStoreTimeout) || errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("%s past MaxStale: %v, want ErrStoreTimeout and no context error", name, err)
+				}
+			}
+			if n, took := up.lookups.Load()-before, time.Since(start); n != 1 || took != lookupTimeout {
+				t.Errorf("%s: %d callers ran %d lookups in %s, want 1 in %s", name, callers, n, took, lookupTimeout)
+			}
+		}
+		// A caller that gives up first is given its own context's error.
+		ctx, cancel := context.WithTimeout(t.Context(), lookupTimeout/2)
+		defer cancel()
+		if _, err := c.IsRevoked(ctx, id); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrStoreTimeout) {
+			t.Errorf("a caller past its own deadline: %v, want its context's error", err)
+		}
+	})
+}
+
+func TestRevocationCacheRefusesANegativeLookupTimeout(t *testing.T) {
+	_, err := NewRevocationCache(RevocationCacheConfig{Capabilities: &flakyUpstream{}, LookupTimeout: -1})
+	if !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("NewRevocationCache = %v, want ErrInvalidConfig", err)
 	}
 }

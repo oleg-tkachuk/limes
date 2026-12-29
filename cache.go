@@ -12,6 +12,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/oleg-tkachuk/limes/internal/errs"
 	"github.com/oleg-tkachuk/limes/internal/ttlcache"
 )
 
@@ -134,6 +135,8 @@ type RevocationCache struct {
 	// syncedTTL is how long an answer is served while a revocation signal
 	// vouches for the cache (synced); caps and copies hold the TTL.
 	syncedTTL time.Duration
+	// lookupTimeout bounds each upstream lookup; 0 for none.
+	lookupTimeout time.Duration
 	// signalSet is the RevocationSignals open, and listening how many of
 	// them listen, under syncMu, which orders the changes of ext. since is
 	// when the latest of them began to listen: only an answer read since
@@ -226,6 +229,14 @@ type RevocationCacheConfig struct {
 	// as before. Negative, or longer than MaxRevocationCacheStale, is
 	// refused.
 	MaxStale time.Duration
+	// LookupTimeout bounds each lookup the cache asks an upstream. One past
+	// it is ended through its context and is the upstream's failure,
+	// ErrStoreTimeout: every caller waiting on it is answered at once, by a
+	// stale answer under MaxStale, rather than each asking again for as long
+	// as its own request lasts. Set it well below a request's deadline, or a
+	// store that hangs, rather than fails, is never covered by MaxStale.
+	// Zero: no bound but the caller's context. Negative is refused.
+	LookupTimeout time.Duration
 	// Logger logs every stale answer served, at WARN. Nil: slog.Default().
 	Logger *slog.Logger
 	// Now is the clock. Nil: time.Now.
@@ -234,7 +245,7 @@ type RevocationCacheConfig struct {
 
 // NewRevocationCache wires a cache over cfg's upstreams. It refuses, as
 // ErrInvalidConfig, a nil Capabilities, a Biscuits holding a nil value, a
-// negative TTL or MaxEntries, and a SyncedTTL or MaxStale out of its range;
+// negative TTL, MaxEntries or LookupTimeout, and a SyncedTTL or MaxStale out of its range;
 // under RequireLineage, a Capabilities that is no RevocationLineageLookup is
 // ErrNoRevocationLineage. A deployment that wants no cache passes its store
 // to the verifier directly.
@@ -262,6 +273,9 @@ func NewRevocationCache(cfg RevocationCacheConfig) (*RevocationCache, error) {
 	if err := setMaxStale(&c, cfg.MaxStale); err != nil {
 		return nil, err
 	}
+	if cfg.LookupTimeout < 0 {
+		return nil, invalidConfig("limes: cache LookupTimeout %s is negative", cfg.LookupTimeout)
+	}
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -275,7 +289,28 @@ func NewRevocationCache(cfg RevocationCacheConfig) (*RevocationCache, error) {
 		unrecorded:   ttlcache.New[uuid.UUID](ttlcache.Config{TTL: c.TTL, MaxEntries: c.MaxEntries, Now: c.Now}),
 		syncedTTL:    synced,
 		signalSet:    make(map[*RevocationSignal]struct{}),
+
+		lookupTimeout: cfg.LookupTimeout,
 	}, nil
+}
+
+// boundLookup is ctx for one upstream lookup, ended LookupTimeout from now,
+// and end, which releases it and returns the lookup's error. An error of a
+// lookup the bound ended, the caller's own context still live, is
+// ErrStoreTimeout, its cause kept as text only: wrapped, the context's error
+// would read as the caller's own, and each waiter would ask again.
+func (c *RevocationCache) boundLookup(ctx context.Context) (bounded context.Context, end func(error) error) {
+	if c.lookupTimeout == 0 {
+		return ctx, func(err error) error { return err }
+	}
+	bounded, cancel := context.WithTimeout(ctx, c.lookupTimeout)
+	return bounded, func(err error) error {
+		defer cancel()
+		if err == nil || ctx.Err() != nil || bounded.Err() == nil {
+			return err
+		}
+		return errs.Errorf("%w: revocation lookup past %s: %v", ErrStoreTimeout, c.lookupTimeout, err)
+	}
 }
 
 // syncedTTL is how long a synced cache holds an answer: synced, refused
@@ -362,7 +397,11 @@ func newCacheConfig(ttl time.Duration, maxEntries int, now func() time.Time) (tt
 // no record of is not revoked.
 func (c *RevocationCache) IsRevoked(ctx context.Context, id uuid.UUID) (bool, error) {
 	if c.lineage == nil {
-		revoked, _, err := c.caps.Get(ctx, id, func(ctx context.Context) (bool, error) { return c.capabilities.IsRevoked(ctx, id) })
+		revoked, _, err := c.caps.Get(ctx, id, func(ctx context.Context) (bool, error) {
+			ctx, end := c.boundLookup(ctx)
+			revoked, err := c.capabilities.IsRevoked(ctx, id)
+			return revoked, end(err)
+		})
 		return revoked, err
 	}
 	a, err := c.RevocationLineage(ctx, id)
@@ -398,8 +437,9 @@ func (c *RevocationCache) RevocationLineage(ctx context.Context, id uuid.UUID) (
 		return RevocationAnswer{}, fmt.Errorf("%w: capability %s (cached)", ErrNotFound, id)
 	}
 	revoked, ancestors, at, err := c.caps.GetWithTags(ctx, id, func(ctx context.Context) (bool, []uuid.UUID, error) {
+		ctx, end := c.boundLookup(ctx)
 		a, err := c.lineage.RevocationLineage(ctx, id)
-		return a.Revoked, a.Ancestors, err
+		return a.Revoked, a.Ancestors, end(err)
 	})
 	if errors.Is(err, ErrNotFound) {
 		c.unrecorded.SeedLive(key, epoch, at)
