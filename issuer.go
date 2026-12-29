@@ -1,8 +1,10 @@
 package limes
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -95,11 +97,14 @@ func NewIssuer(cfg IssuerConfig) (*Issuer, error) {
 	if cfg.Signer == nil {
 		return nil, invalidConfig("limes: IssuerConfig.Signer required")
 	}
-	if cfg.Store == nil {
+	if isNilValue(cfg.Store) {
 		return nil, invalidConfig("limes: IssuerConfig.Store required")
 	}
 	if cfg.IssuerName == "" {
 		return nil, invalidConfig("limes: IssuerConfig.IssuerName required")
+	}
+	if cfg.Biscuit != nil && isNilValue(cfg.Biscuit) {
+		return nil, invalidConfig("limes: IssuerConfig.Biscuit holds a nil value")
 	}
 	if cfg.DefaultTTL < 0 {
 		return nil, invalidConfig("limes: IssuerConfig.DefaultTTL %s is negative", cfg.DefaultTTL)
@@ -159,10 +164,17 @@ func (i *Issuer) sign(ctx context.Context, c Capability) (string, error) {
 
 // IssueRequest is the input shape for Issuer.Issue. Subject (with its
 // TenantID and Subject), IssuedBy, ClientID, Audience and Caveats are
-// required; TTL, NotBefore and ConfirmationJKT are optional, and the issuer
-// fills in ID, IssuedAt, ExpiresAt and Issuer. Caveats are validated
+// required; ID, TTL, NotBefore and ConfirmationJKT are optional, and the
+// issuer fills in IssuedAt, ExpiresAt and Issuer. Caveats are validated
 // (Caveats.Validate) before anything is persisted.
 type IssueRequest struct {
+	// ID is the id the capability takes, from uuid.NewV7 and kept by the
+	// caller before the first try, which makes Issue safe to send again: a
+	// request whose ID is on record for the same grant returns that
+	// capability and its token, and issues nothing. Zero: a fresh id, and a
+	// repeat issues another capability. An id of another UUID version is
+	// refused, since a listing takes an id's order for its age.
+	ID      uuid.UUID
 	Subject Principal
 	// IssuedBy is the principal REQUESTING the capability — an operator for a
 	// root issuance, the parent's holder for a delegation. Distinct from
@@ -220,6 +232,15 @@ type IssueResult struct {
 // Issue mints a top-level capability. A tenant the store cannot mint for is
 // its refusal — ErrUnknownTenant, ErrTenantDeleted — or ErrTenantGone for
 // one whose usage was erased.
+//
+// Under a store that lost the answer to its commit it returns
+// ErrOutcomeUnknown, and the capability may be on record with no token
+// handed out. Sent again with the IssueRequest.ID it named, it returns the
+// capability on record, signed again as Reissue signs it, or issues it if it
+// never was; that is OnIssued and a log line for each. An ID on record for
+// another grant — any claim, IssuedBy, Session or SubjectIssuer of another
+// value, or another lifetime — is ErrAlreadyExists, and one whose capability
+// has since expired or been revoked is ErrExpired or ErrRevoked.
 func (i *Issuer) Issue(ctx context.Context, req IssueRequest) (IssueResult, error) {
 	start := time.Now()
 	res, err := result(i.issue(ctx, req))
@@ -281,33 +302,39 @@ func (i *Issuer) issue(ctx context.Context, req IssueRequest) (Capability, strin
 	if err := checkIssueRequest(req); err != nil {
 		return Capability{}, "", err
 	}
-	now := i.clock().UTC()
+	return i.signAndRecord(ctx, recording{
+		id: req.ID, what: "issuance",
+		issuance: InsertRequest{IssuedBy: req.IssuedBy, Session: req.Session, SubjectIssuer: req.SubjectIssuer},
+		mintAt:   func(now time.Time) (Capability, error) { return i.root(req, now) },
+	})
+}
+
+// root mints the capability req asks for, issued at now.
+func (i *Issuer) root(req IssueRequest, now time.Time) (Capability, error) {
 	expires, err := i.expiry(now, req.TTL)
 	if err != nil {
-		return Capability{}, "", err
+		return Capability{}, err
 	}
-	cap := i.mint(grantTerms{
-		Subject: req.Subject, Audience: req.Audience, Caveats: req.Caveats,
+	c := i.mint(grantTerms{
+		ID: req.ID, Subject: req.Subject, Audience: req.Audience, Caveats: req.Caveats,
 		ConfirmationJKT: req.ConfirmationJKT, IssuedAt: now, ExpiresAt: expires, ClientID: req.ClientID,
 		OnBehalfOf: req.OnBehalfOf,
 	})
-	if err := checkLifetime(cap); err != nil {
-		return Capability{}, "", err
+	if err := checkLifetime(c); err != nil {
+		return Capability{}, err
 	}
-	if err := setNotBefore(&cap, req.NotBefore); err != nil {
-		return Capability{}, "", err
+	if err := setNotBefore(&c, req.NotBefore); err != nil {
+		return Capability{}, err
 	}
-
-	token, err := i.signAndRecord(ctx, cap, InsertRequest{IssuedBy: req.IssuedBy, Session: req.Session, SubjectIssuer: req.SubjectIssuer}, "issuance")
-	if err != nil {
-		return Capability{}, "", err
-	}
-	return cap, token, nil
+	return c, nil
 }
 
 // checkIssueRequest refuses a request missing whom the capability is for,
 // who asks, or its client, or one whose terms are malformed.
 func checkIssueRequest(req IssueRequest) error {
+	if err := checkRequestedID(req.ID); err != nil {
+		return err
+	}
 	if err := checkIssueSubject(req); err != nil {
 		return err
 	}
@@ -318,6 +345,19 @@ func checkIssueRequest(req IssueRequest) error {
 		return refuseRequest("ClientID is required (RFC 9068 client_id)")
 	}
 	return validateTerms(req.Audience, req.Caveats, req.ConfirmationJKT)
+}
+
+// checkRequestedID refuses an id a request names that is no UUIDv7
+// (RFC 9562 §5.7); the zero id names none.
+func checkRequestedID(id uuid.UUID) error {
+	const (
+		versionByte, versionShift, version7 = 6, 4, 0b0111
+		variantByte, variantShift, variant  = 8, 6, 0b10
+	)
+	if id != uuid.Nil() && (id[versionByte]>>versionShift != version7 || id[variantByte]>>variantShift != variant) {
+		return refuseRequestf("ID is not a UUIDv7", "ID %s is not a UUIDv7", id)
+	}
+	return nil
 }
 
 // checkIssueSubject refuses a subject without a tenant or a sub, malformed,
@@ -366,6 +406,7 @@ func checkUsable(requests RequestCeiling) error {
 
 // grantTerms are the fields of a capability its request decides.
 type grantTerms struct {
+	ID              uuid.UUID // zero: a fresh one
 	Subject         Principal
 	Audience        []string
 	Caveats         Caveats
@@ -378,16 +419,20 @@ type grantTerms struct {
 	PriorActors     []string
 }
 
-// mint is a capability of t under a fresh id, issued by i. It holds copies
-// of t's slices and pointers, so the caller's request cannot alter it.
+// mint is a capability of t under its id, or a fresh one, issued by i. It
+// holds copies of t's slices and pointers, so the caller's request cannot
+// alter it.
 func (i *Issuer) mint(t grantTerms) Capability {
+	if t.ID == uuid.Nil() {
+		t.ID = uuid.NewV7()
+	}
 	var onBehalfOf *Principal
 	if t.OnBehalfOf != nil {
 		obo := t.OnBehalfOf.clone()
 		onBehalfOf = &obo
 	}
 	return Capability{
-		ID:              uuid.NewV7(),
+		ID:              t.ID,
 		Issuer:          i.issuerName,
 		Subject:         t.Subject.clone(),
 		Audience:        slices.Clone(t.Audience),
@@ -402,25 +447,114 @@ func (i *Issuer) mint(t grantTerms) Capability {
 	}
 }
 
-// signAndRecord signs c and records it with the issuance metadata of
-// issuance, whose Capability it sets, and returns its token. Signed first: a
-// capability whose token cannot be minted, or would be too long to use, is
-// never recorded. what names the record in an error from the store.
-func (i *Issuer) signAndRecord(ctx context.Context, c Capability, issuance InsertRequest, what string) (string, error) {
-	issuance.Capability = c
+// recording is a capability to sign and record.
+type recording struct {
+	// id is the one the request named, zero for none.
+	id uuid.UUID
+	// what names the record in an error from the store.
+	what string
+	// issuance is the metadata recorded beside the capability, whose
+	// Capability signAndRecord sets.
+	issuance InsertRequest
+	// mintAt is the capability the request asks for, issued at now.
+	mintAt func(now time.Time) (Capability, error)
+}
+
+// signAndRecord mints r's capability now, signs it and records it, and
+// returns it with its token. Signed first: a capability whose token cannot
+// be minted, or would be too long to use, is never recorded. An id the
+// request named and the store has on record is replayed.
+func (i *Issuer) signAndRecord(ctx context.Context, r recording) (Capability, string, error) {
+	c, err := r.mintAt(i.clock().UTC())
+	if err != nil {
+		return Capability{}, "", err
+	}
+	r.issuance.Capability = c
 	// Before the signature: a token is never minted for a capability no
 	// store can record.
-	if err := issuance.Validate(); err != nil {
-		return "", err
+	if err := r.issuance.Validate(); err != nil {
+		return Capability{}, "", err
 	}
 	token, err := i.sign(ctx, c)
 	if err != nil {
-		return "", err
+		return Capability{}, "", err
 	}
-	if err := i.store.Insert(ctx, issuance); err != nil {
-		return "", errs.Errorf("limes: persist %s: %w", what, mintRefusal(err))
+	if err := i.store.Insert(ctx, r.issuance); err != nil {
+		err = errs.Errorf("limes: persist %s: %w", r.what, mintRefusal(err))
+		if r.id != uuid.Nil() && errors.Is(err, ErrAlreadyExists) {
+			return i.replay(ctx, r, err)
+		}
+		return Capability{}, "", err
 	}
-	return token, nil
+	return c, token, nil
+}
+
+// replay is the capability on record under the id r's request named, live
+// and signed again, when the same request recorded it, and exists, the
+// store's refusal, otherwise: a record of another grant, one the store does
+// not show this caller, or a store that reads none back.
+func (i *Issuer) replay(ctx context.Context, r recording, exists error) (Capability, string, error) {
+	records, ok := i.store.(RecordReader)
+	if !ok {
+		return Capability{}, "", exists
+	}
+	rec, err := records.GetRecord(ctx, r.id)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return Capability{}, "", exists
+	case err != nil:
+		return Capability{}, "", errs.Errorf("limes: read %s %s on record: %w", r.what, r.id, err)
+	}
+	same, err := i.recorded(r, rec)
+	if err != nil {
+		return Capability{}, "", err
+	}
+	if !same {
+		return Capability{}, "", exists
+	}
+	if err := i.checkLive(ctx, rec.Capability, i.clock(), "repeat of"); err != nil {
+		return Capability{}, "", err
+	}
+	token, err := i.sign(ctx, rec.Capability)
+	if err != nil {
+		return Capability{}, "", err
+	}
+	return rec.Capability, token, nil
+}
+
+// recorded reports whether r's request, made when rec was issued, is what
+// recorded rec: the same claims and the same issuance metadata.
+func (i *Issuer) recorded(r recording, rec Record) (bool, error) {
+	want, err := r.mintAt(rec.Capability.IssuedAt.UTC())
+	if err != nil {
+		return false, nil //nolint:nilerr // a request that could not have recorded it
+	}
+	// The record's issue time is rounded down, so a TTL of a fraction of a
+	// second may end a second apart.
+	if rec.Capability.ExpiresAt.Sub(want.ExpiresAt).Abs() <= tokenTimeResolution {
+		want.ExpiresAt = rec.Capability.ExpiresAt
+	}
+	// A child's session is its parent's, which the store recorded.
+	if want.ParentID == uuid.Nil() && (rec.Session != r.issuance.Session || rec.SubjectIssuer != r.issuance.SubjectIssuer) {
+		return false, nil
+	}
+	return sameJSON(
+		[]any{claimsOf(grant{Capability: want}), toWirePrincipal(r.issuance.IssuedBy)},
+		[]any{claimsOf(grant{Capability: rec.Capability}), toWirePrincipal(rec.IssuedBy)},
+	)
+}
+
+// sameJSON reports whether a and b encode alike.
+func sameJSON(a, b any) (bool, error) {
+	aJSON, err := json.Marshal(a)
+	if err != nil {
+		return false, errs.Errorf("limes: marshal claims: %w", err)
+	}
+	bJSON, err := json.Marshal(b)
+	if err != nil {
+		return false, errs.Errorf("limes: marshal claims: %w", err)
+	}
+	return bytes.Equal(aJSON, bJSON), nil
 }
 
 // mintRefusal is a store's refusal to record a new capability as the
@@ -506,6 +640,9 @@ type DelegateRequest struct {
 	// Parent is the capability the child narrows, as the verifier accepted
 	// it: only Verifier.Verify and Authorize make one.
 	Parent VerifiedCapability
+	// ID is the id the child takes, as IssueRequest.ID: named, a repeat of
+	// the request returns the child on record and mints no other.
+	ID uuid.UUID
 	// Subject is who the child authorises; its TenantID defaults to the
 	// parent's.
 	Subject Principal
@@ -550,7 +687,8 @@ type DelegateRequest struct {
 // record; the parent stays valid. A parent whose caveats do not allow
 // OpShare — the right to delegate — is ErrOpNotAllowed: delegating is the
 // share operation, and a capability granted without it may not have the
-// issuer mint a new principal any part of it.
+// issuer mint a new principal any part of it. A repeat naming
+// DelegateRequest.ID is answered as Issue answers one.
 //
 // A child is metered under its parent: every request and charge the child
 // makes also counts against the parent and each ancestor (meter), so one
@@ -574,35 +712,26 @@ func (i *Issuer) delegate(ctx context.Context, req DelegateRequest) (Capability,
 	if err := i.checkDelegable(req.Parent); err != nil {
 		return Capability{}, "", err
 	}
+	if err := checkRequestedID(req.ID); err != nil {
+		return Capability{}, "", err
+	}
 	req, err := childRequest(req, parent)
 	if err != nil {
 		return Capability{}, "", err
 	}
-	now := i.clock().UTC()
-	if err := i.checkLive(ctx, parent, now, "delegate from parent"); err != nil {
-		return Capability{}, "", err
-	}
-	child, err := i.child(req, parent, now)
-	if err != nil {
-		return Capability{}, "", err
-	}
-	if err := Narrows(parent, child); err != nil {
+	if err := i.checkLive(ctx, parent, i.clock(), "delegate from parent"); err != nil {
 		return Capability{}, "", err
 	}
 	// A delegation is requested by whoever holds the parent — that is not a
 	// caller-supplied fact, it is what delegation means, so it is derived
 	// rather than accepted as an argument.
-	token, err := i.signAndRecord(ctx, child, InsertRequest{IssuedBy: parent.Subject}, "delegation")
-	if err != nil {
-		return Capability{}, "", err
-	}
-	// Insert refuses a child past MaxDelegationDepth. A store that does not
-	// is still caught here, before a token no verifier would accept leaves:
-	// the walk reaches past the bound only from a chain too deep.
-	if _, err := i.store.IsRevoked(ctx, child.ID); err != nil {
-		return Capability{}, "", revocationLookupFailed(fmt.Sprintf("delegate from parent %s", parent.ID), mintRefusal(err))
-	}
-	return child, token, nil
+	// Insert refuses a child past MaxDelegationDepth, so nothing is asked of
+	// the store after it.
+	return i.signAndRecord(ctx, recording{
+		id: req.ID, what: "delegation",
+		issuance: InsertRequest{IssuedBy: parent.Subject},
+		mintAt:   func(now time.Time) (Capability, error) { return i.child(req, parent, now) },
+	})
 }
 
 // checkDelegable refuses a parent this issuer delegates nothing from: one
@@ -691,8 +820,9 @@ func (i *Issuer) checkLive(ctx context.Context, c Capability, now time.Time, wha
 	return nil
 }
 
-// child mints the capability req asks for under parent: ending no later
-// than parent, taking what it leaves out from parent, starting no earlier.
+// child mints the capability req asks for under parent, issued at now:
+// ending no later than parent, taking what it leaves out from parent,
+// starting no earlier, and refused when it does not narrow it (Narrows).
 func (i *Issuer) child(req DelegateRequest, parent Capability, now time.Time) (Capability, error) {
 	expires, err := i.expiry(now, req.TTL)
 	if err != nil {
@@ -703,12 +833,15 @@ func (i *Issuer) child(req DelegateRequest, parent Capability, now time.Time) (C
 	}
 	onBehalfOf, prior := actingOf(parent)
 	child := i.mint(grantTerms{
-		Subject: req.Subject, Audience: req.Audience, Caveats: req.Caveats,
+		ID: req.ID, Subject: req.Subject, Audience: req.Audience, Caveats: req.Caveats,
 		ConfirmationJKT: req.ConfirmationJKT, IssuedAt: now, ExpiresAt: expires, ParentID: parent.ID,
 		ClientID: req.ClientID, OnBehalfOf: &onBehalfOf, PriorActors: prior,
 	})
 	inheritFrom(&child, parent)
 	if err := setNotBefore(&child, childNotBefore(req.NotBefore, now, parent)); err != nil {
+		return Capability{}, err
+	}
+	if err := Narrows(parent, child); err != nil {
 		return Capability{}, err
 	}
 	return child, nil

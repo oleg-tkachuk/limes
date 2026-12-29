@@ -98,7 +98,10 @@ func TestSignAndRecordNamesTheRecord(t *testing.T) {
 		IssuedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), ClientID: testClientID,
 	})
 	for _, what := range []string{"issuance", "delegation"} {
-		token, err := iss.signAndRecord(t.Context(), c, InsertRequest{IssuedBy: Principal{Subject: "op"}}, what)
+		_, token, err := iss.signAndRecord(t.Context(), recording{
+			what: what, issuance: InsertRequest{IssuedBy: Principal{Subject: "op"}},
+			mintAt: func(time.Time) (Capability, error) { return c, nil },
+		})
 		if token != "" || !errors.Is(err, errInsert) || !strings.Contains(err.Error(), "persist "+what) {
 			t.Errorf("signAndRecord(%s) = %q, %v; want no token and the store's error naming %s", what, token, err, what)
 		}
