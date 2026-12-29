@@ -2,6 +2,18 @@
 
 Every release of the exchange module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.31.0](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.30.0...exchange%2Fv0.31.0) (2026-12-29)
+
+### ⚠ BREAKING CHANGES
+
+* **exchange:** Exchanger.Exchange refuses, with ErrInvalidGrant, a subject
+  token whose capability allows more than the policy grants this exchange, or
+  is another holder's than the policy names.
+
+### Bug Fixes
+
+* **exchange:** hold a reissued capability to the policy's decision ([4164013](https://github.com/oleg-tkachuk/limes/commit/4164013180bce9b40c6d6792c7c22dd97f859b4b))
+
 ## [0.30.0](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.29.0...exchange%2Fv0.30.0) (2026-12-29)
 
 ### ⚠ BREAKING CHANGES
