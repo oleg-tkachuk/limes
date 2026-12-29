@@ -173,7 +173,10 @@ type IssueRequest struct {
 	// request whose ID is on record for the same grant returns that
 	// capability and its token, and issues nothing. Zero: a fresh id, and a
 	// repeat issues another capability. An id of another UUID version is
-	// refused, since a listing takes an id's order for its age.
+	// refused, since a listing takes an id's order for its age. It needs an
+	// IssuerConfig.Store that reads records back (a RecordReader, as every
+	// Store is): over any other a request naming an ID is ErrInvalidConfig,
+	// and records nothing.
 	ID      uuid.UUID
 	Subject Principal
 	// IssuedBy is the principal REQUESTING the capability — an operator for a
@@ -240,7 +243,9 @@ type IssueResult struct {
 // never was; that is OnIssued and a log line for each. An ID on record for
 // another grant — any claim, IssuedBy, Session or SubjectIssuer of another
 // value, or another lifetime — is ErrAlreadyExists, and one whose capability
-// has since expired or been revoked is ErrExpired or ErrRevoked.
+// has since expired or been revoked is ErrExpired or ErrRevoked. A tenant
+// that can no longer be minted for is refused a repeat as it is an issuance,
+// over a store that is a TenantChecker.
 func (i *Issuer) Issue(ctx context.Context, req IssueRequest) (IssueResult, error) {
 	start := time.Now()
 	res, err := result(i.issue(ctx, req))
@@ -260,7 +265,10 @@ func (i *Issuer) Issue(ctx context.Context, req IssueRequest) (IssueResult, erro
 // refuses an id not on record (ErrNotFound), a capability expired
 // (ErrExpired) or revoked (ErrRevoked), and an issuer whose store reads no
 // record (a RecordReader, as every Store is) with ErrInvalidConfig. A
-// revocation lookup that fails is ErrRevocationUnavailable.
+// revocation lookup that fails is ErrRevocationUnavailable. Over a store
+// that is a TenantChecker, a tenant that can no longer be minted for is
+// refused as Issue refuses it: ErrUnknownTenant, ErrTenantDeleted or
+// ErrTenantGone.
 func (i *Issuer) Reissue(ctx context.Context, id uuid.UUID) (IssueResult, error) {
 	start := time.Now()
 	res, err := i.reissue(ctx, id)
@@ -282,11 +290,23 @@ func (i *Issuer) reissue(ctx context.Context, id uuid.UUID) (IssueResult, error)
 	if err != nil {
 		return IssueResult{}, errs.Errorf("limes: reissue %s: %w", id, err)
 	}
-	if err := i.checkLive(ctx, rec.Capability, i.clock(), "reissue"); err != nil {
-		return IssueResult{}, err
-	}
-	token, err := i.sign(ctx, rec.Capability)
+	token, err := i.signRecorded(ctx, rec.Capability, "reissue")
 	return result(rec.Capability, token, err)
+}
+
+// signRecorded signs c, a capability on record, again, as what names the
+// call: refused once c is no longer live, or its tenant no longer one the
+// store mints for.
+func (i *Issuer) signRecorded(ctx context.Context, c Capability, what string) (string, error) {
+	if err := i.checkLive(ctx, c, i.clock(), what); err != nil {
+		return "", err
+	}
+	if tenants, ok := i.store.(TenantChecker); ok {
+		if err := tenants.CheckTenant(ctx, c.Subject.TenantID); err != nil {
+			return "", errs.Errorf("limes: %s %s: tenant: %w", what, c.ID, mintRefusal(err))
+		}
+	}
+	return i.sign(ctx, c)
 }
 
 // result is a minted capability and its token as an IssueResult.
@@ -299,6 +319,9 @@ func result(c Capability, token string, err error) (IssueResult, error) {
 
 // issue is Issue, returning the capability and its token apart.
 func (i *Issuer) issue(ctx context.Context, req IssueRequest) (Capability, string, error) {
+	if err := i.checkRequestedID(req.ID); err != nil {
+		return Capability{}, "", err
+	}
 	if err := checkIssueRequest(req); err != nil {
 		return Capability{}, "", err
 	}
@@ -332,9 +355,6 @@ func (i *Issuer) root(req IssueRequest, now time.Time) (Capability, error) {
 // checkIssueRequest refuses a request missing whom the capability is for,
 // who asks, or its client, or one whose terms are malformed.
 func checkIssueRequest(req IssueRequest) error {
-	if err := checkRequestedID(req.ID); err != nil {
-		return err
-	}
 	if err := checkIssueSubject(req); err != nil {
 		return err
 	}
@@ -348,14 +368,18 @@ func checkIssueRequest(req IssueRequest) error {
 }
 
 // checkRequestedID refuses an id a request names that is no UUIDv7
-// (RFC 9562 §5.7); the zero id names none.
-func checkRequestedID(id uuid.UUID) error {
+// (RFC 9562 §5.7), and any over a store that reads no record back, which
+// could not tell a repeat from another grant; the zero id names none.
+func (i *Issuer) checkRequestedID(id uuid.UUID) error {
 	const (
 		versionByte, versionShift, version7 = 6, 4, 0b0111
 		variantByte, variantShift, variant  = 8, 6, 0b10
 	)
 	if id != uuid.Nil() && (id[versionByte]>>versionShift != version7 || id[variantByte]>>variantShift != variant) {
 		return refuseRequestf("ID is not a UUIDv7", "ID %s is not a UUIDv7", id)
+	}
+	if _, ok := i.store.(RecordReader); !ok && id != uuid.Nil() {
+		return invalidConfig("limes: IssuerConfig.Store %T reads no record back (RecordReader), so a request naming an ID cannot be repeated", i.store)
 	}
 	return nil
 }
@@ -491,11 +515,11 @@ func (i *Issuer) signAndRecord(ctx context.Context, r recording) (Capability, st
 
 // replay is the capability on record under the id r's request named, live
 // and signed again, when the same request recorded it, and exists, the
-// store's refusal, otherwise: a record of another grant, one the store does
-// not show this caller, or a store that reads none back.
+// store's refusal, otherwise: a record of another grant, or one the store
+// does not show this caller.
 func (i *Issuer) replay(ctx context.Context, r recording, exists error) (Capability, string, error) {
 	records, ok := i.store.(RecordReader)
-	if !ok {
+	if !ok { // checkRequestedID refused the request
 		return Capability{}, "", exists
 	}
 	rec, err := records.GetRecord(ctx, r.id)
@@ -512,10 +536,7 @@ func (i *Issuer) replay(ctx context.Context, r recording, exists error) (Capabil
 	if !same {
 		return Capability{}, "", exists
 	}
-	if err := i.checkLive(ctx, rec.Capability, i.clock(), "repeat of"); err != nil {
-		return Capability{}, "", err
-	}
-	token, err := i.sign(ctx, rec.Capability)
+	token, err := i.signRecorded(ctx, rec.Capability, "repeat of")
 	if err != nil {
 		return Capability{}, "", err
 	}
@@ -641,7 +662,8 @@ type DelegateRequest struct {
 	// it: only Verifier.Verify and Authorize make one.
 	Parent VerifiedCapability
 	// ID is the id the child takes, as IssueRequest.ID: named, a repeat of
-	// the request returns the child on record and mints no other.
+	// the request returns the child on record and mints no other. It needs
+	// the same of the store.
 	ID uuid.UUID
 	// Subject is who the child authorises; its TenantID defaults to the
 	// parent's.
@@ -712,7 +734,7 @@ func (i *Issuer) delegate(ctx context.Context, req DelegateRequest) (Capability,
 	if err := i.checkDelegable(req.Parent); err != nil {
 		return Capability{}, "", err
 	}
-	if err := checkRequestedID(req.ID); err != nil {
+	if err := i.checkRequestedID(req.ID); err != nil {
 		return Capability{}, "", err
 	}
 	req, err := childRequest(req, parent)

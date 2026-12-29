@@ -41,6 +41,7 @@ are optional:
 | `meter.TenantReservationLister` | lists the holds behind a tenant's reserved amount |
 | `ExchangeStore` | exchanges each subject token for one capability |
 | `TenantRecordEraser`, `meter.TenantUsageEraser` | removes a tenant |
+| `TenantChecker` | keeps its own tenants, and signs capabilities on record again |
 
 `storetest`, `metertest`, `dpop/dpoptest` and `jwks/jwkstest` check an
 implementation against its contract from its own tests, the optional ones
@@ -220,7 +221,6 @@ sequenceDiagram
     I->>I: Narrows(parent, child)
     I->>I: sign the child with the Signer
     I->>St: Store.Insert(InsertRequest{child, IssuedBy: parent.Subject}) — depth within MaxDelegationDepth
-    I->>St: Store.IsRevoked(child)
     I-->>W: child token
 
     W->>S: request + child token
@@ -659,7 +659,6 @@ flowchart TB
 
     sign["InsertRequest.Validate, then sign the child<br/>token within MaxTokenBytes"]
     persist{"Store.Insert(InsertRequest{child,<br/>IssuedBy: parent.Subject})<br/>no more than MaxDelegationDepth ancestors"}
-    depth{"Store.IsRevoked(child) returns no error<br/>(a backstop for a store that does not refuse;<br/>the child is already on record)"}
     ok(["IssueResult{Capability, Token}"])
 
     wide["ErrDelegationTooWide"]
@@ -668,10 +667,9 @@ flowchart TB
     dead["ErrExpired · ErrRevoked<br/>ErrRevocationUnavailable when the lookup fails"]
     inval["ErrInvalidRequest · ErrInvalidCaveats"]
     stored["the store's error<br/>ErrDelegationTooDeep as ErrDelegationDepthExceeded<br/>ErrTenantErased as ErrTenantGone"]
-    backstop["ErrDelegationDepthExceeded<br/>or ErrRevocationUnavailable"]
 
     req --> pid -- yes --> copyp -- yes --> own -- yes --> share -- yes --> fill --> valid -- yes --> alive -- yes --> clamp --> start --> n0
-    n7 --> sign --> persist -- ok --> depth -- "no error" --> ok
+    n7 --> sign --> persist -- ok --> ok
     pid -- no --> inval
     copyp -- no --> inval
     own -- no --> inval
@@ -684,7 +682,6 @@ flowchart TB
     nar -- widens --> wide
     sign -- "invalid, or too long" --> inval
     persist -- refused --> stored
-    depth -- "error: too deep, or the lookup fails" --> backstop
 
     classDef client fill:#E0F2FE,stroke:#0284C7,color:#0C4A6E
     classDef role fill:#DCFCE7,stroke:#16A34A,color:#14532D
@@ -692,8 +689,8 @@ flowchart TB
     classDef external fill:#FCE7F3,stroke:#DB2777,color:#831843
     class req,ok client
     class pid,fill,valid,copyp,own,share,clamp,start,sign,n0,n1,n2,n3,n3c,n4,n5,n6,n7 role
-    class alive,persist,depth store
-    class wide,unit,noshare,dead,inval,stored,backstop external
+    class alive,persist store
+    class wide,unit,noshare,dead,inval,stored external
 ```
 
 Narrowing bounds each child on its own. The tree as a whole is bounded at use:
@@ -1332,7 +1329,7 @@ flowchart TB
     proof{"DPoP proof, if any: CheckTokenRequest<br/>a bound subject token: a proof by its key"}
     pol{"Policy(Grant) → IssueRequest and scopes<br/>scopes among those asked · audience within the targets · no binding<br/>Session · SubjectIssuer · ClientID from the subject token<br/>TTL ≤ the subject token's remaining life"}
     before{"ExchangedFor(ExchangeKey{TenantID, Issuer, TokenID})"}
-    reissue{"Issuer.Reissue(id)<br/>live · same binding · same audience<br/>(found: then a bound proof's id recorded)"}
+    reissue{"Issuer.Reissue(id)<br/>live · its tenant one to mint for · same binding · same audience<br/>(found: then a bound proof's id recorded)"}
     rec["bound: the proof's id recorded"]
     issue["Issuer.Issue"]
     claim{"ClaimExchange(ClaimExchangeRequest{Key, TokenExpiresAt, CapabilityID})"}
