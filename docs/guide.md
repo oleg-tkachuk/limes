@@ -2351,7 +2351,13 @@ ex, err := exchange.NewExchanger(exchange.Config{
 - A policy that names no TTL gives the capability the subject token's
   remaining life, not the issuer's default; one that names a shorter TTL
   leaves the rest of the token's life refused.
-- The policy runs on every exchange, since it names the tenant.
+- The policy runs on every exchange, since it names the tenant, and its
+  decision holds the capability handed back. One whose holder (`Subject`,
+  `OnBehalfOf`, `ClientID`) is not the one the policy names now, or whose
+  caveats allow more than it grants now, is refused as `invalid_grant`; one
+  that allows less is handed back as it is. So give every exchange of one
+  token the same ceilings: a policy that grants what is left of a budget
+  refuses the capability it granted before.
 
 Behind a token endpoint, whose requests name no tenant, wire pgstore's
 store as `pgstore.ScopedExchanges(store)`, beside

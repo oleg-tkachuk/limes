@@ -3,6 +3,7 @@ package exchange
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -250,5 +251,172 @@ func TestTheIssuersDefaultLifetimeIsTheCapabilitys(t *testing.T) {
 				t.Errorf("the capability lives %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+// decide is readPolicy with change applied to each decision.
+func decide(f **fixture, change func(g Grant, issue *limes.IssueRequest)) Policy {
+	return func(ctx context.Context, g Grant) (Decision, error) {
+		d, err := (*f).readPolicy(ctx, g)
+		change(g, &d.Issue)
+		return d, err
+	}
+}
+
+// The clients and scope the policies below tell apart.
+const (
+	wideClient   = "wide-client"
+	narrowClient = "narrow-client"
+	writeScope   = "tools:write"
+	readScope    = "tools:read"
+)
+
+// A subject token's capability is handed back only within what the policy
+// grants this exchange: never to a client, for scopes or under a policy that
+// is granted less, on any axis of the caveats.
+func TestAWiderCapabilityIsNotHandedBack(t *testing.T) {
+	const unit = "USD"
+	for name, tc := range map[string]struct{ wide, narrow func(c *limes.Caveats) }{
+		"ops": {
+			wide:   func(c *limes.Caveats) { c.Ops = []limes.Op{limes.OpGet, limes.OpDelete} },
+			narrow: func(*limes.Caveats) {},
+		},
+		"resources": {
+			wide:   func(*limes.Caveats) {},
+			narrow: func(c *limes.Caveats) { c.ResourcePrefixes = []string{toolResource + "/public/"} },
+		},
+		"requests": {
+			wide:   func(c *limes.Caveats) { c.Requests = limes.RequestCeiling{Max: 2} },
+			narrow: func(c *limes.Caveats) { c.Requests = limes.RequestCeiling{Max: 1} },
+		},
+		"budget": {
+			wide:   func(c *limes.Caveats) { c.Budget = limes.BudgetCeiling{Max: 2, UnitCode: unit} },
+			narrow: func(c *limes.Caveats) { c.Budget = limes.BudgetCeiling{Max: 1, UnitCode: unit} },
+		},
+		"source networks": {
+			wide:   func(*limes.Caveats) {},
+			narrow: func(c *limes.Caveats) { c.SourceIPCIDR = []string{"192.0.2.0/24"} },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var f *fixture
+			f = newFixture(t, fixtureConfig{onePerToken: true, noDPoP: true, policy: decide(&f, func(g Grant, issue *limes.IssueRequest) {
+				if g.Client.ID == wideClient {
+					tc.wide(&issue.Caveats)
+				} else {
+					tc.narrow(&issue.Caveats)
+				}
+			})})
+			token := f.idp.sign(t, typeAccessToken, accessClaims())
+			wide, narrow := request(token), request(token)
+			wide.Client.ID, narrow.Client.ID = wideClient, narrowClient
+			first, err := f.ex.Exchange(t.Context(), wide)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := f.ex.Exchange(t.Context(), narrow); !errors.Is(err, ErrInvalidGrant) || got.Token != "" {
+				t.Errorf("a client granted less: token %q, err = %v; want none and ErrInvalidGrant", got.Token, err)
+			}
+			if again, err := f.ex.Exchange(t.Context(), wide); err != nil || again.Token != first.Token {
+				t.Errorf("the first client again: err = %v, want the first token", err)
+			}
+
+			// The other way round, the capability allows less than is granted.
+			token = f.idp.sign(t, typeAccessToken, accessClaims())
+			wide.SubjectToken, narrow.SubjectToken = token, token
+			if first, err = f.ex.Exchange(t.Context(), narrow); err != nil {
+				t.Fatal(err)
+			}
+			if again, err := f.ex.Exchange(t.Context(), wide); err != nil || again.Token != first.Token || !again.Reissued {
+				t.Errorf("a client granted more: err = %v, want the first token", err)
+			}
+		})
+	}
+}
+
+// One client that asks for fewer scopes the second time is not handed the
+// capability its wider request was granted.
+func TestFewerScopesAreNotAnsweredWithAWiderCapability(t *testing.T) {
+	var f *fixture
+	f = newFixture(t, fixtureConfig{onePerToken: true, noDPoP: true, policy: decide(&f, func(g Grant, issue *limes.IssueRequest) {
+		if slices.Contains(g.Scopes, writeScope) {
+			issue.Caveats.Ops = []limes.Op{limes.OpGet, limes.OpPut}
+		}
+	})})
+	token := f.idp.sign(t, typeAccessToken, accessClaims())
+	write, read := request(token), request(token)
+	write.Scopes, read.Scopes = []string{writeScope}, []string{readScope}
+	if _, err := f.ex.Exchange(t.Context(), write); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.ex.Exchange(t.Context(), read)
+	if !errors.Is(err, ErrInvalidGrant) {
+		t.Fatalf("err = %v, want ErrInvalidGrant", err)
+	}
+	if answer, ok := ErrorOf(err); !ok || answer.Code != codeInvalidGrant {
+		t.Errorf("ErrorOf = %+v, %v; want invalid_grant", answer, ok)
+	}
+}
+
+// A capability issued to one holder is not handed to another the policy
+// names, while an agent's new run is the same holder.
+func TestAnotherHoldersCapabilityIsNotHandedBack(t *testing.T) {
+	agent := func(g Grant, issue *limes.IssueRequest) {
+		user := issue.Subject
+		issue.OnBehalfOf = &user
+		issue.Subject = limes.Principal{
+			Type: limes.PrincipalTypeAgent, TenantID: user.TenantID, Subject: "agent",
+			Agent: &limes.AgentPrincipal{RunID: uuid.New()},
+		}
+	}
+	for name, tc := range map[string]struct {
+		change func(g Grant, issue *limes.IssueRequest)
+		want   error
+	}{
+		"another subject": {func(g Grant, issue *limes.IssueRequest) { issue.Subject.Subject = g.Client.ID }, ErrInvalidGrant},
+		"another client":  {func(g Grant, issue *limes.IssueRequest) { issue.ClientID = g.Client.ID }, ErrInvalidGrant},
+		"another run":     {agent, nil},
+		"on behalf, or not": {func(g Grant, issue *limes.IssueRequest) {
+			if g.Client.ID == wideClient {
+				user := issue.Subject
+				issue.OnBehalfOf = &user
+			}
+		}, ErrInvalidGrant},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var f *fixture
+			f = newFixture(t, fixtureConfig{onePerToken: true, noDPoP: true, policy: decide(&f, tc.change)})
+			token := f.idp.sign(t, typeAccessToken, accessClaims())
+			first, second := request(token), request(token)
+			first.Client.ID, second.Client.ID = wideClient, narrowClient
+			if _, err := f.ex.Exchange(t.Context(), first); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.ex.Exchange(t.Context(), second); !errors.Is(err, tc.want) {
+				t.Errorf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// An exchange that loses its claim is held to its own policy's decision as
+// one that finds the capability on record is.
+func TestALostClaimIsHeldToThePolicy(t *testing.T) {
+	var f *fixture
+	f = newFixture(t, fixtureConfig{noDPoP: true, policy: decide(&f, func(g Grant, issue *limes.IssueRequest) {
+		if g.Client.ID == wideClient {
+			issue.Caveats.Ops = []limes.Op{limes.OpGet, limes.OpDelete}
+		}
+	})})
+	token := f.idp.sign(t, typeAccessToken, accessClaims())
+	wide, narrow := request(token), request(token)
+	wide.Client.ID, narrow.Client.ID = wideClient, narrowClient
+	winner, err := f.ex.Exchange(t.Context(), wide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.ex.cfg.Exchanges = lostRace{winner: winner.Capability.ID}
+	if _, err := f.ex.Exchange(t.Context(), narrow); !errors.Is(err, ErrInvalidGrant) {
+		t.Errorf("err = %v, want ErrInvalidGrant", err)
 	}
 }
