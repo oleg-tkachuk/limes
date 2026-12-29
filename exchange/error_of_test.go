@@ -25,7 +25,7 @@ import (
 // exchangeSentinels are the package's exported sentinels, by name.
 var exchangeSentinels = map[string]error{
 	"ErrInvalidRequest": ErrInvalidRequest, "ErrInvalidClient": ErrInvalidClient,
-	"ErrUnauthorizedClient": ErrUnauthorizedClient, "ErrServerError": ErrServerError,
+	"ErrUnauthorizedClient": ErrUnauthorizedClient, "ErrServerError": ErrServerError, "ErrTemporarilyUnavailable": ErrTemporarilyUnavailable,
 	"ErrInvalidGrant": ErrInvalidGrant, "ErrInvalidTarget": ErrInvalidTarget,
 	"ErrInvalidScope": ErrInvalidScope, "ErrInvalidAuthorizationDetails": ErrInvalidAuthorizationDetails,
 	"ErrUnsupportedGrantType": ErrUnsupportedGrantType, "ErrTargetExchanged": ErrTargetExchanged,
@@ -142,12 +142,12 @@ func TestErrorsDocListsEveryExchangeError(t *testing.T) {
 	} else {
 		t.Fatalf("docs/errors.md has no %q section", exchangeSection)
 	}
-	doc := map[string]string{}
+	doc := map[string][]string{}
 	for _, m := range docRow.FindAllStringSubmatch(section, -1) {
-		doc[m[1]] = m[2]
+		doc[m[1]] = append(doc[m[1]], m[2])
 	}
 	for _, rule := range refusals {
-		if got := doc[rule.code]; got != strconv.Itoa(rule.status) {
+		if got := doc[rule.code]; !slices.Contains(got, strconv.Itoa(rule.status)) {
 			t.Errorf("docs/errors.md lists %q with status %q; ErrorOf answers %d", rule.code, got, rule.status)
 		}
 	}
@@ -207,6 +207,12 @@ func TestErrorsDocListsEveryExchangeCategory(t *testing.T) {
 		doc[m[1]] = m[2]
 	}
 	for _, rule := range refusals {
+		// A client past its share of the replay cache is answered with a code
+		// that is limes's for another error; the error has its own.
+		code, _ := limes.CodeOf(rule.err)
+		if _, coded := limes.ProblemOfCode(limes.Code(rule.code)); coded && string(code) != rule.code {
+			continue
+		}
 		_, coded := limes.ProblemOfCode(limes.Code(rule.code))
 		want, _ := limes.CategoryOf(rule.err)
 		switch got, listed := doc[rule.code]; {

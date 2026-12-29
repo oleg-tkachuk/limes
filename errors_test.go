@@ -107,9 +107,10 @@ var sentinelMatrix = map[string]sentinelCase{
 	"ErrProofUnsupported":        {ErrProofUnsupported, nil, "", http.StatusInternalServerError},
 	"ErrInvalidConfig":           {ErrInvalidConfig, nil, "", http.StatusInternalServerError},
 	"ErrInternal":                {ErrInternal, nil, "", http.StatusInternalServerError},
-	"ErrCursorRepeated":          {ErrCursorRepeated, nil, "", http.StatusInternalServerError},
-	"ErrStoreUnavailable":        {ErrStoreUnavailable, nil, "", http.StatusInternalServerError},
-	"ErrStoreTimeout":            {ErrStoreTimeout, nil, "", http.StatusInternalServerError},
+	"ErrCursorRepeated":          {ErrCursorRepeated, nil, "", http.StatusBadGateway},
+	"ErrOutcomeUnknown":          {ErrOutcomeUnknown, nil, "", http.StatusServiceUnavailable},
+	"ErrStoreUnavailable":        {ErrStoreUnavailable, nil, "", http.StatusServiceUnavailable},
+	"ErrStoreTimeout":            {ErrStoreTimeout, nil, "", http.StatusGatewayTimeout},
 	"ErrNoRevocationLineage":     {ErrNoRevocationLineage, nil, "", http.StatusInternalServerError},
 }
 

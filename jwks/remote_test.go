@@ -344,6 +344,45 @@ func TestRemoteJWKSCancellingCallersKeepTheRateLimit(t *testing.T) {
 	}
 }
 
+// Callers waiting behind a fetch that hangs until its timeout take its
+// failure when it ends, though the timeout is as long as
+// MinRefreshInterval: none starts a fetch of its own to wait out in turn.
+func TestRemoteJWKSWaitersTakeAFailedFetchsOutcome(t *testing.T) {
+	const callers = 6
+	synctest.Test(t, func(t *testing.T) {
+		var fetches atomic.Int32
+		r, err := NewRemote(RemoteConfig{URL: fixtureURL, Client: &http.Client{Transport: hangingTransport{&fetches}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		var wg sync.WaitGroup
+		for range callers {
+			wg.Go(func() {
+				if _, err := r.PublicKey(t.Context(), "unknown"); !errors.Is(err, ErrUnavailable) {
+					t.Errorf("err = %v, want ErrUnavailable", err)
+				}
+			})
+		}
+		wg.Wait()
+		if waited := time.Since(start); waited != DefaultFetchTimeout {
+			t.Errorf("the callers waited %s, want one fetch's %s", waited, DefaultFetchTimeout)
+		}
+		if n := fetches.Load(); n != 1 {
+			t.Errorf("%d fetches, want 1", n)
+		}
+	})
+}
+
+// hangingTransport counts requests and answers none until its context ends.
+type hangingTransport struct{ requests *atomic.Int32 }
+
+func (tr hangingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	tr.requests.Add(1)
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
 // A caller whose context is already done fetches nothing.
 func TestRemoteJWKSDoneCallerFetchesNothing(t *testing.T) {
 	var fetches atomic.Int32

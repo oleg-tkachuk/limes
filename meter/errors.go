@@ -94,9 +94,10 @@ var ErrRefundConflict error = &familyError{"limes: refund id already names a dif
 // the cause beside it, so errors.Is matches both. Only a call keyed to its
 // cost can be sent again safely: Charge or Bump with an ExternalRef, Reserve
 // with a ReservationID, Refund with a RefundID, and Settle; a repeat of one that
-// committed replays it. Matches no family: it is no refusal, and the call is
+// committed replays it. It is limes.ErrOutcomeUnknown, which a limes.Store's
+// writes return too, and matches no family: it is no refusal, and the call is
 // neither wrong nor known to have failed.
-var ErrOutcomeUnknown error = &familyError{"limes: the store lost the answer to the call's commit", nil, CodeOutcomeUnknown}
+var ErrOutcomeUnknown = limes.ErrOutcomeUnknown
 
 // ErrTenantBudgetBusy — SetTenantBudget waits for every metered call of the
 // tenant in flight before it changes the ceiling, and gave up after a bound

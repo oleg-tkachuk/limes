@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 	"uuid"
@@ -14,6 +15,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/dpop"
 	"github.com/oleg-tkachuk/limes/dpop/dpoptest"
 )
@@ -140,6 +142,7 @@ func TestNew(t *testing.T) {
 		wantShare  int
 	}{
 		{name: "no client", cfg: Config{}, wantErr: true},
+		{name: "nil client", cfg: Config{Client: (*redis.Client)(nil)}, wantErr: true},
 		{name: "negative share", cfg: Config{Client: client, EntriesPerHolder: -1}, wantErr: true},
 		{name: "defaults", cfg: Config{Client: client}, wantPrefix: DefaultKeyPrefix, wantShare: dpop.DefaultReplayEntriesPerHolder},
 		{name: "own values", cfg: Config{Client: client, KeyPrefix: ownPrefix, EntriesPerHolder: ownShare}, wantPrefix: ownPrefix, wantShare: ownShare},
@@ -192,12 +195,92 @@ func TestSeenRefusesAHolderPastItsShareApartFromAReplay(t *testing.T) {
 	}
 }
 
+// resend sends every command twice, as go-redis does when it loses the first
+// reply.
+type resend struct{}
+
+func (resend) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (resend) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func (resend) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		_ = next(ctx, cmd)
+		return next(ctx, cmd)
+	}
+}
+
+// A call the client sends again, having lost the reply, is no replay of
+// itself; the same proof in another call is one.
+func TestSeenKnowsItsOwnRetry(t *testing.T) {
+	f := newFixture(t)
+	client := redis.NewClient(&redis.Options{Addr: f.server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	client.AddHook(resend{})
+	f.cache.client = client
+	e := f.entry()
+	if f.seen(t, e) {
+		t.Error("a proof recorded by the call's own first run was reported as a replay")
+	}
+	if !f.seen(t, e) {
+		t.Error("the same proof in another call was not a replay")
+	}
+	// The calls' members take no share of the holder's.
+	for range entriesPerHolder - 1 {
+		f.seen(t, f.entry())
+	}
+	if _, err := f.cache.Seen(f.ctx, f.entry()); !errors.Is(err, dpop.ErrReplayQuota) {
+		t.Errorf("past the share: err = %v, want dpop.ErrReplayQuota", err)
+	}
+	// The release before calls had members cleared every score up to now
+	// first, then counted them all: run beside this one, it counts ids alone.
+	key := DefaultKeyPrefix + testHolder
+	if err := client.ZRemRangeByScore(f.ctx, key, "-inf", strconv.FormatInt(f.clock.now.UnixMilli(), 10)).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if n := client.ZCard(f.ctx, key).Val(); n != entriesPerHolder {
+		t.Errorf("the release before counts %d live ids, want %d", n, entriesPerHolder)
+	}
+}
+
+// The members of calls lapse with their proofs' ids.
+func TestSeenDropsLapsedCalls(t *testing.T) {
+	f := newFixture(t)
+	f.seen(t, f.entry())
+	f.clock.Advance(proofLifetime)
+	f.seen(t, f.entry())
+	members, err := f.server.ZMembers(DefaultKeyPrefix + testHolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(members) != 2 {
+		t.Errorf("members = %q, want the live id and its call alone", members)
+	}
+}
+
+// Redis answering that it cannot serve the call now is an outage; an answer
+// no retry passes is not.
+func TestFailureTellsAnOutageApart(t *testing.T) {
+	f := newFixture(t)
+	for reply, outage := range map[string]bool{
+		"LOADING Redis is loading the dataset in memory":                true,
+		"OOM command not allowed when used memory > 'maxmemory'.":       true,
+		"NOPERM this user has no permissions to run the 'eval' command": false,
+	} {
+		f.server.SetError(reply)
+		if _, err := f.cache.Seen(f.ctx, f.entry()); err == nil || errors.Is(err, limes.ErrStoreUnavailable) != outage {
+			t.Errorf("%s: err = %v, want limes.ErrStoreUnavailable: %t", reply, err, outage)
+		}
+	}
+}
+
 func TestSeenReportsAnOutage(t *testing.T) {
 	f := newFixture(t)
 	f.server.Close()
 	replay, err := f.cache.Seen(f.ctx, f.entry())
-	if err == nil {
-		t.Fatalf("Seen with Redis down = %t, nil; want an error", replay)
+	if replay || !errors.Is(err, limes.ErrStoreUnavailable) {
+		t.Fatalf("Seen with Redis down = %t, %v; want limes.ErrStoreUnavailable", replay, err)
 	}
 }
 
@@ -205,8 +288,8 @@ func TestSeenStopsOnACancelledContext(t *testing.T) {
 	f := newFixture(t)
 	ctx, cancel := context.WithCancel(f.ctx)
 	cancel()
-	if _, err := f.cache.Seen(ctx, f.entry()); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Seen on a cancelled context: %v, want context.Canceled", err)
+	if _, err := f.cache.Seen(ctx, f.entry()); !errors.Is(err, context.Canceled) || errors.Is(err, limes.ErrStoreUnavailable) {
+		t.Fatalf("Seen on a cancelled context: %v, want context.Canceled alone", err)
 	}
 }
 

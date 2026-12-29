@@ -21,8 +21,17 @@ ground, which a consumer maps onto its transport in one place.
 - a `WWW-Authenticate` challenge, with the error code RFC 6750 §3.1 or
   RFC 9449 §7.1 defines (the *Challenge `error`* column below);
 - a `DPoP-Nonce` header when the refusal asks for a nonce;
+- a `Retry-After` header, in seconds, when a dependency did not answer or
+  a holder's DPoP proofs are past their share (RFC 9110 §10.2.3): 10 for
+  `keys_unavailable`, 5 for any other, and none for `outcome_unknown`,
+  whose call may have been applied;
 - an RFC 9457 `application/problem+json` body, sent with
   `Cache-Control: no-store`.
+
+An error that is no refusal is answered as its dependency's failure when
+its category is `unavailable` — `store_unavailable`, `store_timeout`,
+`outcome_unknown`, `tenant_budget_busy`, `cursor_repeated`, with the status
+`ProblemOf` gives it — and as `internal`, 500, otherwise.
 
 The challenge is under the client's scheme, `Bearer` when it is unknown. A
 refusal for want of credentials — no header, or another scheme's — carries
@@ -31,8 +40,8 @@ configured adds a `DPoP algs="…"` challenge with no error code beside a
 `Bearer` one, and every `DPoP` challenge it answers carries `algs`. A
 challenge with an error code also carries `error_description`, the
 refusal's fixed title. Every challenge ends with `realm="…"`:
-`VerifierConfig.Realm`, or `DefaultRealm`. An error that is no refusal is
-answered 500, with no challenge.
+`VerifierConfig.Realm`, or `DefaultRealm`. An error that is no refusal
+carries no challenge.
 
 **Any other API of the consumer's** — an admin endpoint that revokes, a
 billing call that settles — answers an error limes returned with
@@ -64,7 +73,7 @@ error in the chain for `errors.As`:
 | `statement_timeout` (57014), `lock_timeout` (55P03), `idle_in_transaction_session_timeout` (25P03) | `store_timeout`, 504 |
 | A commit whose answer was lost | `outcome_unknown`, 503 — before either above |
 | The caller's own context ended | none: the caller's |
-| A connection lost under a call that wrote, past its first byte | none: it may have committed, and sent again could apply twice |
+| A connection lost under a call that wrote, past its first byte and before its commit | none: `internal`, 500 |
 | Any other — a statement's error, the schema's | none: `internal`, 500 |
 
 Under a revocation lookup a store's failure is answered
@@ -202,12 +211,13 @@ the text only.
   signed afresh, an idempotency key can be added.
 - **A 409** is a request that disagrees with what is on record: read it
   again, and decide.
-- **`outcome_unknown`** is a meter call whose commit was sent and whose
+- **`outcome_unknown`** is a store's call whose commit was sent and whose
   answer was lost: it may have committed. Send it again unchanged only
-  when it is keyed — `Charge` with an `ExternalRef`, `Reserve` with a
-  `ReservationID`, `Refund` with a `RefundID`, or `Settle` — and a repeat
-  of one that committed is answered as a replay. An unkeyed call sent
-  again may count twice ([guide.md](guide.md), "Retrying a lost answer").
+  when a repeat is recognised — `Issue` and `Delegate` naming an `ID`,
+  `Revoke`, whose repeat finds the first one's entry, `Charge` with an
+  `ExternalRef`, `Reserve` with a `ReservationID`, `Refund` with a
+  `RefundID`, or `Settle`. An unkeyed call sent again may count twice, or
+  issue a second capability ([guide.md](guide.md), "Retrying a lost answer").
 - **`tenant_budget_busy`** is a `SetTenantBudget` that changed nothing:
   the tenant's calls in flight held it past the store's bound (pgstore's
   `Config.TenantBudgetLockTimeout`). Send it again. pgstore's error is a
@@ -315,8 +325,8 @@ dependency that failed and may answer next time.
 - `cursor_repeated`: a store whose pages handed back a cursor already
   fetched; a walk begun again gets past it once whatever moved the
   listing settles.
-- `outcome_unknown`: a store whose answer to a commit was lost; a keyed
-  call sent again settles it.
+- `outcome_unknown`: a store whose answer to a commit was lost; a call
+  whose repeat is recognised settles it when sent again.
 - `store_unavailable`, `store_timeout`: a store that could not serve a
   call which wrote nothing, or cancelled its statement past its own
   limit; a call sent again may be served.
@@ -386,6 +396,7 @@ maps them to its unauthenticated code, not its permission-denied one.
 | `no_revocation_lineage` | 500 | `limes.ErrNoRevocationLineage` |  |  | The revocation upstream names no lineage | `internal` |
 | `copy_counters_not_metered` | 500 | `limes.ErrCopyCountersNotMetered` |  |  | Copy limits need a verifier that meters copies | `internal` |
 | `cursor_repeated` | 502 | `limes.ErrCursorRepeated` |  |  | The store returned a cursor already fetched | `unavailable` |
+| `outcome_unknown` | 503 | `limes.ErrOutcomeUnknown` |  |  | The store lost the answer to the call's commit | `unavailable` |
 | `store_unavailable` | 503 | `limes.ErrStoreUnavailable` |  |  | The store is unavailable | `unavailable` |
 | `store_timeout` | 504 | `limes.ErrStoreTimeout` |  |  | The store did not answer in time | `unavailable` |
 | `invalid_config` | 500 | `limes.ErrInvalidConfig` |  |  | The server is misconfigured | `internal` |
@@ -412,7 +423,6 @@ check of its mapping (`limestest.WithoutMeter`).
 | `settle_conflict` | 409 | `meter.ErrSettleConflict` |  |  | The reservation was settled for another amount | `conflict` |
 | `reserve_conflict` | 409 | `meter.ErrReserveConflict` |  |  | The reservation id names another hold | `conflict` |
 | `refund_conflict` | 409 | `meter.ErrRefundConflict` |  |  | The refund id names another refund | `conflict` |
-| `outcome_unknown` | 503 | `meter.ErrOutcomeUnknown` |  |  | The store lost the answer to the call's commit | `unavailable` |
 | `tenant_budget_busy` | 503 | `meter.ErrTenantBudgetBusy` |  |  | The tenant's calls in flight held its budget too long | `unavailable` |
 | `lease_exhausted` | 403 | `meter.ErrLeaseExhausted` | `budget_exceeded` |  | The token's request or budget limit is exhausted | `exhausted` |
 | `lease_requests_exhausted` | 403 | `meter.ErrLeaseRequestsExhausted` | `request_limit_exceeded` (permanent) |  | The token's request or budget limit is exhausted | `exhausted` |
@@ -438,9 +448,10 @@ that links the exchange in. limes holds no table of them: the exchange
 adds a code without a release of limes.
 
 An error an `Exchanger` returns that is no refusal of the client's — the
-issuer, a store or the policy failing — wraps `exchange.ErrServerError`,
-so `limes.ProblemOf` answers it `server_error`, 500, as the endpoint
-does, whatever limes error it wraps. One mapping of the categories covers
+issuer, a store or the policy failing — matches `exchange.ErrServerError`,
+and `limes.ProblemOf` answers it as the endpoint does: `server_error`, 500,
+or `temporarily_unavailable`, 503 with a `Retry-After`, when it wraps a
+dependency's outage (`exchange.ErrTemporarilyUnavailable`). One mapping of the categories covers
 the exchange. A consumer that runs no exchange never meets these codes,
 and may leave them out of a check of its mapping
 (`limestest.WithoutExchange`).
@@ -457,6 +468,7 @@ and may leave them out of a check of its mapping
 | `invalid_authorization_details` | 400 | `exchange.ErrInvalidAuthorizationDetails` | The authorization details were refused. | `denied` |
 | `invalid_request` | 400 | `exchange.ErrInvalidRequest` | The request is malformed. | `invalid` |
 | `server_error` | 500 | `exchange.ErrServerError` | The server could not decide on the request. | `internal` |
+| `temporarily_unavailable` | 503 | `exchange.ErrTemporarilyUnavailable` | A dependency did not answer: a store, or the identity provider's keys; the same request may be served later. | `unavailable` |
 
 The endpoint answers a refused proof with RFC 9449's codes,
 `dpop.ErrorCodeUseNonce` and `dpop.ErrorCodeInvalidProof`, and a client
@@ -537,6 +549,7 @@ means the same for the whole of v1.
 | <a id="no_revocation_lineage"></a>`no_revocation_lineage` | 500 | [limes's codes](#limess-codes) |
 | <a id="copy_counters_not_metered"></a>`copy_counters_not_metered` | 500 | [limes's codes](#limess-codes) |
 | <a id="cursor_repeated"></a>`cursor_repeated` | 502 | [limes's codes](#limess-codes) |
+| <a id="outcome_unknown"></a>`outcome_unknown` | 503 | [limes's codes](#limess-codes) |
 | <a id="store_unavailable"></a>`store_unavailable` | 503 | [limes's codes](#limess-codes) |
 | <a id="store_timeout"></a>`store_timeout` | 504 | [limes's codes](#limess-codes) |
 | <a id="invalid_config"></a>`invalid_config` | 500 | [limes's codes](#limess-codes) |
@@ -553,7 +566,6 @@ means the same for the whole of v1.
 | <a id="settle_conflict"></a>`settle_conflict` | 409 | [The meter's codes](#the-meters-codes) |
 | <a id="reserve_conflict"></a>`reserve_conflict` | 409 | [The meter's codes](#the-meters-codes) |
 | <a id="refund_conflict"></a>`refund_conflict` | 409 | [The meter's codes](#the-meters-codes) |
-| <a id="outcome_unknown"></a>`outcome_unknown` | 503 | [The meter's codes](#the-meters-codes) |
 | <a id="tenant_budget_busy"></a>`tenant_budget_busy` | 503 | [The meter's codes](#the-meters-codes) |
 | <a id="lease_exhausted"></a>`lease_exhausted` | 403 | [The meter's codes](#the-meters-codes) |
 | <a id="lease_requests_exhausted"></a>`lease_requests_exhausted` | 403 | [The meter's codes](#the-meters-codes) |
@@ -571,7 +583,7 @@ means the same for the whole of v1.
 | <a id="server_error"></a>`server_error` | 500 | [The exchange's codes](#the-exchanges-codes) |
 | <a id="use_dpop_nonce"></a>`use_dpop_nonce` | 400 | [The exchange's codes](#the-exchanges-codes) |
 | <a id="invalid_dpop_proof"></a>`invalid_dpop_proof` | 400 | [The exchange's codes](#the-exchanges-codes) |
-| <a id="temporarily_unavailable"></a>`temporarily_unavailable` | 429 | [The exchange's codes](#the-exchanges-codes) |
+| <a id="temporarily_unavailable"></a>`temporarily_unavailable` | 503, 429 | [The exchange's codes](#the-exchanges-codes) |
 | <a id="keys-unavailable"></a>`keys-unavailable` | 503 | A refusal with no `reason`: The issuer's keys cannot be fetched |
 | <a id="revocation-unavailable"></a>`revocation-unavailable` | 503 | A refusal with no `reason`: The revocation status cannot be checked |
 | <a id="malformed-authorization"></a>`malformed-authorization` | 400 | A refusal with no `reason`: The Authorization header is malformed |

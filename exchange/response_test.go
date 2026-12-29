@@ -16,7 +16,7 @@ import (
 func respond(t *testing.T, answer Error) *http.Response {
 	t.Helper()
 	w := httptest.NewRecorder()
-	writeJSON(w, answer.Status, answer, slog.Default())
+	writeError(w, answer, slog.Default())
 	return w.Result()
 }
 
@@ -44,6 +44,9 @@ func TestParseErrorResponseRoundTrips(t *testing.T) {
 			t.Errorf("%s: ErrorOf of what the client read = %+v, %v", rule.code, back, ok)
 		}
 		want := responseSentinels[rule.code]
+		if rule.err == ErrTemporarilyUnavailable { //nolint:errorlint // the rule's own sentinel
+			want = rule.err // it shares its code with the replay quota
+		}
 		code, _ := limes.CodeOf(err)
 		wantCode, _ := limes.CodeOf(want)
 		category, _ := limes.CategoryOf(err)

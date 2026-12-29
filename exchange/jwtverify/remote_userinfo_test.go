@@ -71,7 +71,7 @@ func TestRemoteKeysKeepTheURLPasswordOutOfFailures(t *testing.T) {
 				}))
 				t.Cleanup(srv.Close)
 				logs := &lockedBuffer{}
-				r, err := newRemote(t.Context(), withUserinfo(srv.URL, scheme), srv.Client(), time.Now, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+				r, err := newRemote(t.Context(), RemoteKeysConfig{URL: withUserinfo(srv.URL, scheme), Client: srv.Client(), Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}, time.Now)
 				if err != nil {
 					t.Fatal(err)
 				}

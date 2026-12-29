@@ -286,10 +286,10 @@ ErrLeasingDisabled — Lease of a store whose operator disabled leasing (pgstore
 ### meter.ErrOutcomeUnknown
 
 ```go
-var ErrOutcomeUnknown error = &familyError{"limes: the store lost the answer to the call's commit", nil, CodeOutcomeUnknown}
+var ErrOutcomeUnknown = limes.ErrOutcomeUnknown
 ```
 
-ErrOutcomeUnknown — a store sent the call's commit and lost the answer: the connection failed, or the context ended, after the commit left and before the database replied. The call may have committed or not. The error wraps the cause beside it, so errors.Is matches both. Only a call keyed to its cost can be sent again safely: Charge or Bump with an ExternalRef, Reserve with a ReservationID, Refund with a RefundID, and Settle; a repeat of one that committed replays it. Matches no family: it is no refusal, and the call is neither wrong nor known to have failed.
+ErrOutcomeUnknown — a store sent the call's commit and lost the answer: the connection failed, or the context ended, after the commit left and before the database replied. The call may have committed or not. The error wraps the cause beside it, so errors.Is matches both. Only a call keyed to its cost can be sent again safely: Charge or Bump with an ExternalRef, Reserve with a ReservationID, Refund with a RefundID, and Settle; a repeat of one that committed replays it. It is limes.ErrOutcomeUnknown, which a limes.Store's writes return too, and matches no family: it is no refusal, and the call is neither wrong nor known to have failed.
 
 <sub>[meter/errors.go](../../meter/errors.go)</sub>
 <a id="meter.ErrRefundConflict"></a>

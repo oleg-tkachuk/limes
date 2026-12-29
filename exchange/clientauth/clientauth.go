@@ -206,7 +206,9 @@ func (a *Authenticator) SigningAlgorithms() []string { return slices.Clone(a.cfg
 // issuer alone; it is unexpired and within MaxAge; and its jti is new. A
 // refusal is exchange.ErrInvalidClient, which says nothing of the check that
 // failed; a client past its share of the replay cache, dpop.ErrReplayQuota;
-// the registry or the replay cache failing, exchange.ErrServerError.
+// the registry or the replay cache failing, exchange.ErrServerError, or
+// exchange.ErrTemporarilyUnavailable when it is an outage
+// (limes.CategoryUnavailable).
 func (a *Authenticator) Authenticate(r *http.Request) (exchange.Client, error) {
 	assertion, formClientID, err := assertionOf(r)
 	if err != nil {
@@ -302,13 +304,22 @@ func claimedClient(payload []byte, formClientID string) (string, error) {
 	return claims.Issuer, nil
 }
 
+// failure is the sentinel err, the registry's or the replay cache's failure,
+// is answered as.
+func failure(err error) error {
+	if category, _ := limes.CategoryOf(err); category == limes.CategoryUnavailable {
+		return exchange.ErrTemporarilyUnavailable
+	}
+	return exchange.ErrServerError
+}
+
 // lookUp is the registered client clientID, refused when the registry
 // holds none.
 func (a *Authenticator) lookUp(ctx context.Context, clientID string) (RegisteredClient, error) {
 	registered, found, err := a.cfg.Clients(ctx, clientID)
 	switch {
 	case err != nil:
-		return RegisteredClient{}, errs.Errorf("%w: clientauth: look up client %q: %w", exchange.ErrServerError, clientID, err)
+		return RegisteredClient{}, errs.Errorf("%w: clientauth: look up client %q: %w", failure(err), clientID, err)
 	case !found:
 		return RegisteredClient{}, fmt.Errorf("%w: clientauth: client %q is not registered", exchange.ErrInvalidClient, clientID)
 	case registered.Client.ID != clientID:
@@ -395,7 +406,7 @@ func (a *Authenticator) recordOnce(ctx context.Context, tok jwt.Token, key jwk.K
 		// later (429), not that its credentials are wrong.
 		return errs.Errorf("clientauth: client %q's assertion not recorded: %w", clientID, err)
 	case err != nil:
-		return errs.Errorf("%w: clientauth: record client %q's assertion: %w", exchange.ErrServerError, clientID, err)
+		return errs.Errorf("%w: clientauth: record client %q's assertion: %w", failure(err), clientID, err)
 	case seen:
 		return fmt.Errorf("%w: clientauth: client %q's assertion %q was used before", exchange.ErrInvalidClient, clientID, jti)
 	}

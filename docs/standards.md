@@ -11,7 +11,7 @@ the standard and the tests that hold it there.
 | [RFC 7493](https://www.rfc-editor.org/rfc/rfc7493) | I-JSON: the claims every JSON reader reads alike | claim parsing |
 | [RFC 9449](https://www.rfc-editor.org/rfc/rfc9449), [RFC 7800](https://www.rfc-editor.org/rfc/rfc7800) | Proof of possession (DPoP), `cnf.jkt`, nonces, the `DPoP` scheme | `dpop.Verifier`, `dpop.Sign`, `dpop.HMACNonces` |
 | [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986) | URI normalisation for `htu` | DPoP checks |
-| [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110), [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750) | The `Authorization` header and `WWW-Authenticate` challenges | `ParseAuthorization`, `ErrorResponse` |
+| [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110), [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750) | The `Authorization` header, `WWW-Authenticate` challenges and `Retry-After` | `ParseAuthorization`, `ErrorResponse` |
 | [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) | Problem details bodies | `ErrorResponse`, `WriteErrorResponse` |
 | [RFC 7517](https://www.rfc-editor.org/rfc/rfc7517), [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638), [RFC 8037](https://www.rfc-editor.org/rfc/rfc8037) | JWK Sets, thumbprints, Ed25519 keys | `jwks.Marshal`, `jwks.NewHandler`, `jwks.KeyID` |
 | [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111) | How long a fetched JWK Set stays fresh | `jwks.Remote` |
@@ -199,7 +199,12 @@ answers alike, and `WriteErrorResponse` writes them:
 | a request or budget limit is exhausted | 403 | none |
 | more DPoP proofs from one holder inside the replay window than the cache keeps room for (`dpop.ErrReplayQuota`) | 429 | none |
 | a well-formed request that disagrees with what is on record: the `ErrConflict` family (`ErrAlreadyExists`, `ErrUnitCodeMismatch`, `meter.ErrExternalRefConflict`, `meter.ErrSettleConflict`, `meter.ErrTenantBudgetVersionMismatch` among them) | 409 | none |
-| anything else — an outage, or a key-bound token at a verifier with no DPoP (`ErrProofUnsupported`) | 500 | none |
+| a store out of reach, or a call whose outcome it lost (`ErrStoreUnavailable`, `ErrOutcomeUnknown`), 504 for one that timed out (`ErrStoreTimeout`) | 503 | none |
+| anything else, such as a key-bound token at a verifier with no DPoP (`ErrProofUnsupported`) | 500 | none |
+
+A 503, a 504 and a 429 carry `Retry-After` (RFC 9110 §10.2.3), but for
+`outcome_unknown`, whose call may have been applied. *Held by*
+`TestErrorResponseRetryAfter`.
 
 A verifier with DPoP configured also adds a `DPoP algs="…"` challenge to a
 `Bearer` one, as §7.1 allows. The body is `application/problem+json` with a
@@ -235,7 +240,9 @@ longer than `RefreshInterval`, never shorter than `MinRefreshInterval`;
 ## Identifiers and encodings
 
 **RFC 9562.** A capability id is a UUIDv7, so ids sort by issuance and a
-store's index on them stays tight. *Held by* `TestIssuedIDsAreVersion7`.
+store's index on them stays tight; an id a request names
+(`IssueRequest.ID`) of another version is refused. *Held by*
+`TestIssuedIDsAreVersion7`, `TestARequestedIDIsAUUIDv7`.
 
 **ISO 4217.** A budget's unit is any ISO 4217 code in its upper-case
 spelling, validated against `golang.org/x/text/currency`; `XXX` is the unit
@@ -308,7 +315,9 @@ at an RFC 8693 token endpoint (`Handler`):
   `use_dpop_nonce`, and a fixed description per code. A client past its
   share of the replay cache gets 429 and `temporarily_unavailable`, RFC
   6749 §4.1.2.1's code borrowed from the authorization endpoint, since RFC
-  9449 names none.
+  9449 names none, and a dependency's outage 503 and the same code, which
+  that section defines for a server unable to handle the request for now.
+  Both carry `Retry-After`.
 - **Proof of possession (RFC 9449 §5).** A proof binds the capability to its
   key, through `dpop.Verifier.CheckTokenRequest`, recorded before the
   capability is issued; a subject token bound to a key is exchanged only with

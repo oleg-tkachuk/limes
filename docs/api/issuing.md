@@ -106,6 +106,9 @@ type DelegateRequest struct {
 	// Parent is the capability the child narrows, as the verifier accepted
 	// it: only Verifier.Verify and Authorize make one.
 	Parent VerifiedCapability
+	// ID is the id the child takes, as IssueRequest.ID: named, a repeat of
+	// the request returns the child on record and mints no other.
+	ID uuid.UUID
 	// Subject is who the child authorises; its TenantID defaults to the
 	// parent's.
 	Subject Principal
@@ -144,6 +147,13 @@ DelegateRequest narrows from a parent capability the caller already holds. The i
 
 ```go
 type IssueRequest struct {
+	// ID is the id the capability takes, from uuid.NewV7 and kept by the
+	// caller before the first try, which makes Issue safe to send again: a
+	// request whose ID is on record for the same grant returns that
+	// capability and its token, and issues nothing. Zero: a fresh id, and a
+	// repeat issues another capability. An id of another UUID version is
+	// refused, since a listing takes an id's order for its age.
+	ID      uuid.UUID
 	Subject Principal
 	// IssuedBy is the principal REQUESTING the capability — an operator for a
 	// root issuance, the parent's holder for a delegation. Distinct from
@@ -182,7 +192,7 @@ type IssueRequest struct {
 }
 ```
 
-IssueRequest is the input shape for Issuer.Issue. Subject (with its TenantID and Subject), IssuedBy, ClientID, Audience and Caveats are required; TTL, NotBefore and ConfirmationJKT are optional, and the issuer fills in ID, IssuedAt, ExpiresAt and Issuer. Caveats are validated (Caveats.Validate) before anything is persisted.
+IssueRequest is the input shape for Issuer.Issue. Subject (with its TenantID and Subject), IssuedBy, ClientID, Audience and Caveats are required; ID, TTL, NotBefore and ConfirmationJKT are optional, and the issuer fills in IssuedAt, ExpiresAt and Issuer. Caveats are validated (Caveats.Validate) before anything is persisted.
 
 <sub>[issuer.go](../../issuer.go)</sub>
 <a id="limes.IssueResult"></a>
@@ -263,7 +273,7 @@ DefaultTTL is the lifetime Issue gives a request naming none: the IssuerConfig.D
 func (i *Issuer) Delegate(ctx context.Context, req DelegateRequest) (IssueResult, error)
 ```
 
-Delegate mints a child capability narrower than the supplied parent, which the verifier accepted (VerifiedCapability), so its caveats are the ones its token carries. It does not trust it to be current, though: a parent that has expired (ErrExpired), or that the store reports revoked, itself or any ancestor (ErrRevoked), delegates nothing; a lookup that fails is ErrRevocationUnavailable. Nor does a Biscuit copy (VerifiedCapability.FromBiscuit), which is ErrInvalidRequest, as Issuer.Biscuit answers it — its holder attenuates it instead. The zero Parent, and a parent another issuer named, are ErrInvalidRequest: this issuer's store holds no record of the latter, so revoking it there would never reach the child. A child that would have more than MaxDelegationDepth ancestors is ErrDelegationDepthExceeded (403), refused by Store.Insert before it is on record; the parent stays valid. A parent whose caveats do not allow OpShare — the right to delegate — is ErrOpNotAllowed: delegating is the share operation, and a capability granted without it may not have the issuer mint a new principal any part of it.
+Delegate mints a child capability narrower than the supplied parent, which the verifier accepted (VerifiedCapability), so its caveats are the ones its token carries. It does not trust it to be current, though: a parent that has expired (ErrExpired), or that the store reports revoked, itself or any ancestor (ErrRevoked), delegates nothing; a lookup that fails is ErrRevocationUnavailable. Nor does a Biscuit copy (VerifiedCapability.FromBiscuit), which is ErrInvalidRequest, as Issuer.Biscuit answers it — its holder attenuates it instead. The zero Parent, and a parent another issuer named, are ErrInvalidRequest: this issuer's store holds no record of the latter, so revoking it there would never reach the child. A child that would have more than MaxDelegationDepth ancestors is ErrDelegationDepthExceeded (403), refused by Store.Insert before it is on record; the parent stays valid. A parent whose caveats do not allow OpShare — the right to delegate — is ErrOpNotAllowed: delegating is the share operation, and a capability granted without it may not have the issuer mint a new principal any part of it. A repeat naming DelegateRequest.ID is answered as Issue answers one.
 
 A child is metered under its parent: every request and charge the child makes also counts against the parent and each ancestor (meter), so one request of the child is one more on the parent's counter as well, and a parent's limits bound everything delegated from it.
 
@@ -277,6 +287,8 @@ func (i *Issuer) Issue(ctx context.Context, req IssueRequest) (IssueResult, erro
 ```
 
 Issue mints a top-level capability. A tenant the store cannot mint for is its refusal — ErrUnknownTenant, ErrTenantDeleted — or ErrTenantGone for one whose usage was erased.
+
+Under a store that lost the answer to its commit it returns ErrOutcomeUnknown, and the capability may be on record with no token handed out. Sent again with the IssueRequest.ID it named, it returns the capability on record, signed again as Reissue signs it, or issues it if it never was; that is OnIssued and a log line for each. An ID on record for another grant — any claim, IssuedBy, Session or SubjectIssuer of another value, or another lifetime — is ErrAlreadyExists, and one whose capability has since expired or been revoked is ErrExpired or ErrRevoked.
 
 <sub>[issuer.go](../../issuer.go)</sub>
 <a id="limes.Issuer.Reissue"></a>

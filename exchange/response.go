@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/oleg-tkachuk/limes/dpop"
 )
@@ -18,6 +20,8 @@ const MaxErrorResponseBytes = 16 << 10
 // read as: the one ErrorOf answers with that code, and for a code several
 // sentinels share, the one the others are cases of — every DPoP proof
 // refused (dpop.ErrInvalid), every target refused (ErrInvalidTarget).
+// temporarily_unavailable is dpop.ErrReplayQuota's at 429 alone, and
+// ErrTemporarilyUnavailable's at any other status.
 var responseSentinels = map[string]error{
 	codeUseDPoPNonce:                dpop.ErrNonceRequired,
 	codeInvalidDPoPProof:            dpop.ErrInvalid,
@@ -53,6 +57,21 @@ func (e *ResponseError) Error() string {
 // Unwrap is the sentinel of the response's code.
 func (e *ResponseError) Unwrap() error { return e.sentinel }
 
+// maxRetryAfterSeconds bounds a Retry-After read: a longer one is read as
+// a day, past which a client asks again in any case.
+const maxRetryAfterSeconds = 24 * 60 * 60
+
+// parseRetryAfter is the delay-seconds of a Retry-After field (RFC 9110
+// §10.2.3), zero for none; the HTTP-date form, which this package's
+// endpoints never send, is read as none.
+func parseRetryAfter(field string) time.Duration {
+	seconds, err := strconv.ParseUint(field, 10, 32)
+	if err != nil {
+		return 0
+	}
+	return time.Duration(min(seconds, maxRetryAfterSeconds)) * time.Second
+}
+
 // ParseErrorResponse reads resp, a token endpoint's answer, as a client of
 // it: nil for a success (2xx), and otherwise a *ResponseError of its RFC
 // 6749 §5.2 body, read up to MaxErrorResponseBytes. It leaves resp.Body for
@@ -66,8 +85,11 @@ func ParseErrorResponse(resp *http.Response) error {
 	if err == nil {
 		err = json.Unmarshal(raw, &body)
 	}
-	body.Status = resp.StatusCode
+	body.Status, body.RetryAfter = resp.StatusCode, parseRetryAfter(resp.Header.Get(headerRetryAfter))
 	sentinel, known := responseSentinels[body.Code]
+	if body.Code == codeTemporarilyUnavailable && resp.StatusCode != http.StatusTooManyRequests {
+		sentinel = ErrTemporarilyUnavailable
+	}
 	if err != nil || !known {
 		sentinel = ErrServerError
 	}

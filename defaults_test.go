@@ -86,6 +86,12 @@ func TestConfigRefusesNegatives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := NewIssuer(IssuerConfig{Signer: signer, Store: (*memStore)(nil), IssuerName: goldenIssuer}); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("a nil store in an interface: err = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := NewIssuer(IssuerConfig{Biscuit: (*fakeForm)(nil), Signer: signer, Store: newMemStore(), IssuerName: goldenIssuer}); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("a nil Biscuit form in an interface: err = %v, want ErrInvalidConfig", err)
+	}
 	if _, err := NewIssuer(IssuerConfig{Biscuit: fakeForm{}, Signer: signer, Store: newMemStore(), IssuerName: goldenIssuer, DefaultTTL: -time.Minute}); err == nil {
 		t.Error("NewIssuer accepted a negative DefaultTTL")
 	}

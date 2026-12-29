@@ -49,6 +49,14 @@ var (
 	// error Exchange and Narrow return that is no refusal wraps it, the
 	// cause kept in its chain.
 	ErrServerError error = &codedError{"exchange: server error", limes.CodeServerError, http.StatusInternalServerError, "The server could not decide on the request", limes.CategoryInternal}
+	// ErrTemporarilyUnavailable is an ErrServerError that passes on its own:
+	// a dependency — the identity provider's keys, the revocation status, a
+	// store — did not answer. The endpoint answers it 503
+	// temporarily_unavailable (RFC 6749 §4.1.2.1) with a Retry-After. It is
+	// what an ErrServerError whose chain holds an error of
+	// limes.CategoryUnavailable is answered as, and what Exchange and Narrow
+	// return for one.
+	ErrTemporarilyUnavailable error = &outageError{&codedError{"exchange: a dependency is unavailable", limes.CodeTemporarilyUnavailable, http.StatusServiceUnavailable, "The server cannot decide on the request now", limes.CategoryUnavailable}}
 	// ErrInvalidGrant is a subject token refused: not genuine, expired, or
 	// not one the client may present.
 	ErrInvalidGrant error = &codedError{"exchange: subject token refused", limes.CodeInvalidGrant, http.StatusBadRequest, "The subject token was refused", limes.CategoryUnauthenticated}
@@ -75,7 +83,7 @@ var (
 // codedSentinels are the sentinels that carry their answer, registered with
 // limes: ErrTargetExchanged is an ErrInvalidTarget, answered as it is.
 var codedSentinels = []error{
-	ErrInvalidRequest, ErrInvalidClient, ErrUnauthorizedClient, ErrServerError, ErrInvalidGrant,
+	ErrInvalidRequest, ErrInvalidClient, ErrUnauthorizedClient, ErrServerError, ErrTemporarilyUnavailable, ErrInvalidGrant,
 	ErrInvalidTarget, ErrInvalidScope, ErrInvalidAuthorizationDetails, ErrUnsupportedGrantType,
 }
 
@@ -114,6 +122,11 @@ func (e *codedError) LimesErrorTitle() string { return e.title }
 func (e *codedError) LimesErrorCategory() string { return string(e.category) }
 
 var _ errcode.Answered = (*codedError)(nil)
+
+// outageError is a codedError in ErrServerError's family.
+type outageError struct{ *codedError }
+
+func (e *outageError) Is(target error) bool { return target == ErrServerError }
 
 // errPolicy is a policy that asked for more than the request allows: the
 // server's fault, never the client's.
@@ -166,6 +179,8 @@ type Grant struct {
 // granted.
 type Decision struct {
 	// Issue is the capability to issue, held to the grant as Policy says.
+	// Leave its ID zero: a repeated exchange is Config.Exchanges's to
+	// recognise, and its lifetime follows what the subject token has left.
 	Issue limes.IssueRequest
 	// Scopes are the scopes granted, each one the grant asked for: the
 	// token response states them as its scope (RFC 6749 §5.1, RFC 8693
@@ -672,16 +687,38 @@ func (e *Exchanger) checkProof(ctx context.Context, req Request, subject Subject
 }
 
 // serverError is err as Exchange and Narrow return it: a refusal, or a
-// failure already the server's, as it is; any other wrapped in
-// ErrServerError, its cause kept, so limes.ProblemOf answers it
-// server_error, 500, as the endpoint does, whatever limes error it wraps —
-// an issue refused for invalid caveats is the policy's fault, not the
-// client's.
+// failure already the server's, as it is; any other wrapped, its cause
+// kept, so limes.ProblemOf answers it as the endpoint does: an outage in
+// ErrTemporarilyUnavailable, 503, and whatever other limes error in
+// ErrServerError, 500 — an issue refused for invalid caveats is the policy's
+// fault, not the client's.
 func serverError(err error) error {
+	if err != nil && !isRefusal(err) && !errors.Is(err, ErrTemporarilyUnavailable) && isOutage(err) {
+		return errs.Errorf("%w: %w", ErrTemporarilyUnavailable, err)
+	}
 	if err == nil || isRefusal(err) || errors.Is(err, ErrServerError) {
 		return err
 	}
 	return errs.Errorf("%w: %w", ErrServerError, err)
+}
+
+// isOutage reports whether err's chain holds a dependency's failure: the
+// keys, the revocation status or a store out of reach, to retry later. The
+// chain is walked, as limes.CategoryOf answers the ErrServerError that wraps
+// the cause.
+func isOutage(err error) bool {
+	if category, ok := limes.CategoryOf(err); !ok {
+		return false
+	} else if category == limes.CategoryUnavailable {
+		return true
+	}
+	switch u := err.(type) { //nolint:errorlint // this node of the tree, which the walk unwraps
+	case interface{ Unwrap() error }:
+		return isOutage(u.Unwrap())
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(u.Unwrap(), isOutage)
+	}
+	return false
 }
 
 // isRefusal reports whether err is the client's: a refusal rather than the

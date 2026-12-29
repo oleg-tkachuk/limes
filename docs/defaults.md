@@ -43,6 +43,7 @@ it, or be marked breaking by hand.
 | `limes.RevocationCacheConfig` | `SyncedTTL` | `TTL` |  |
 | `limes.RevocationCacheConfig` | `MaxEntries` | `DefaultRevocationCacheEntries` |  |
 | `limes.RevocationCacheConfig` | `MaxStale` | none | Never: the cache fails closed. |
+| `limes.RevocationCacheConfig` | `LookupTimeout` | none | A lookup is bounded by its caller's context alone. |
 | `limes.RevocationCacheConfig` | `Logger` | `slog.Default()` |  |
 | `limes.RevocationCacheConfig` | `Now` | `time.Now` |  |
 | `limes.VerifierConfig` | `Keys` | required |  |
@@ -200,6 +201,13 @@ it, or be marked breaking by hand.
 | `jwtverify.Config` | `ClockSkew` | `limes.DefaultLeeway` |  |
 | `jwtverify.Config` | `NoClockSkew` | off | `ClockSkew` applies. |
 | `jwtverify.Config` | `Now` | `time.Now` |  |
+| `jwtverify.RemoteKeysConfig` | `URL` | required |  |
+| `jwtverify.RemoteKeysConfig` | `Client` | `jwks.DefaultFetchTimeout` | A client with that timeout. |
+| `jwtverify.RemoteKeysConfig` | `RefreshInterval` | `jwks.DefaultRefreshInterval` |  |
+| `jwtverify.RemoteKeysConfig` | `MinRefreshInterval` | `jwks.DefaultMinRefreshInterval` |  |
+| `jwtverify.RemoteKeysConfig` | `MaxStale` | `jwks.DefaultMaxStale` |  |
+| `jwtverify.RemoteKeysConfig` | `MaxDocumentBytes` | `jwks.DefaultMaxDocumentBytes` |  |
+| `jwtverify.RemoteKeysConfig` | `Logger` | `slog.Default()` |  |
 | `clientauth.Config` | `Issuer` | required |  |
 | `clientauth.Config` | `Clients` | required |  |
 | `clientauth.Config` | `Replay` | required |  |

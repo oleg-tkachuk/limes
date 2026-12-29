@@ -162,7 +162,7 @@ func TestIntrospectionOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := post(t, newIntrospection(t, v), url.Values{paramToken: {res.Token}}, nil)
-	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "active") {
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get(headerRetryAfter) == "" || strings.Contains(w.Body.String(), "active") {
 		t.Errorf("status %d: %s", w.Code, w.Body)
 	}
 }
@@ -215,8 +215,8 @@ func TestIntrospectionOutageTellsNothingOfForeignTokens(t *testing.T) {
 	if answers["a genuine token"] != answers["a forged token"] {
 		t.Errorf("a genuine token answered %s, a forged one %s; want the same", answers["a genuine token"], answers["a forged token"])
 	}
-	if w := post(t, handler(toolResource), url.Values{paramToken: {res.Token}}, nil); w.Code != http.StatusInternalServerError {
-		t.Errorf("a token of the client's audience: status %d, want 500: %s", w.Code, w.Body)
+	if w := post(t, handler(toolResource), url.Values{paramToken: {res.Token}}, nil); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("a token of the client's audience: status %d, want 503: %s", w.Code, w.Body)
 	}
 }
 

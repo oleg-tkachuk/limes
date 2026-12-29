@@ -257,7 +257,9 @@ Every refusal is a sentinel the caller maps to its own transport status, or
 hands to `ErrorResponse`. A dependency that cannot answer is no refusal: an
 unreachable JWKS is `jwks.ErrUnavailable` and a failed revocation lookup
 `ErrRevocationUnavailable`, both 503; a key resolver failing otherwise, a
-replay cache or a nonce source returns its error wrapped, 500; and a
+replay cache or a nonce source returns its error wrapped, 503 or 504 when
+it is a store's outage (`ErrStoreUnavailable`, `ErrStoreTimeout`) and 500
+when it is not; and a
 key-bound capability at a verifier with no `dpop.Verifier` is
 `ErrProofUnsupported`, the deployment's fault, 500.
 
@@ -527,7 +529,8 @@ Each code's status, challenge and body are in [errors.md](errors.md#formats).
 
 Any error limes returns has a `Code` too, a refusal or not. `ProblemOf`
 builds the RFC 9457 body for an API that is not a protected resource;
-`ErrorResponse` answers only refusals, and anything else as 500:
+`ErrorResponse` answers refusals, a dependency's outage by its code, and
+anything else as 500:
 
 ```mermaid
 flowchart TB
@@ -541,6 +544,8 @@ flowchart TB
     rr2{"a refusal?"}
     resp["errors.md:<br/>status · challenge"]
     nonce{"use_dpop_nonce:<br/>DPoPNonce"}
+    out503{"category unavailable?"}
+    pDep["the code's status and title<br/>Retry-After"]
     i500["500 internal, no challenge"]
     out(["WriteErrorResponse<br/>application/problem+json · no-store"])
 
@@ -551,7 +556,8 @@ flowchart TB
     er --> rr2 -- yes --> resp --> out
     resp -- "nonce challenge" --> nonce -- "DPoP-Nonce set" --> out
     nonce -- "no nonce" --> i500
-    rr2 -- no --> i500 --> out
+    rr2 -- no --> out503 -- yes --> pDep --> out
+    out503 -- no --> i500 --> out
 
     classDef client fill:#E0F2FE,stroke:#0284C7,color:#0C4A6E
     classDef role fill:#DCFCE7,stroke:#16A34A,color:#14532D
@@ -559,7 +565,7 @@ flowchart TB
     classDef store fill:#FEF3C7,stroke:#D97706,color:#78350F
     classDef external fill:#FCE7F3,stroke:#DB2777,color:#831843
     class err,er,out client
-    class cr,rr,pRef,pCode,rr2,resp,nonce role
+    class cr,rr,pRef,pCode,rr2,resp,nonce,out503,pDep role
     class pInt,i500 external
 ```
 

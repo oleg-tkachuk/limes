@@ -60,9 +60,11 @@ type RemoteConfig struct {
 	RefreshInterval time.Duration
 	// MinRefreshInterval rate-limits fetches. A token with an unknown kid
 	// triggers a refetch (that is how a newly published key is picked up),
-	// but at most once per this interval, so a stream of tokens with
-	// made-up kids cannot turn the verifier into a request amplifier
-	// against the issuer. Default DefaultMinRefreshInterval.
+	// but no sooner than this after the last fetch ended, so a stream of
+	// tokens with made-up kids cannot turn the verifier into a request
+	// amplifier against the issuer. Callers that waited behind a fetch take
+	// its outcome, a failure too, so an endpoint that hangs costs each of
+	// them one fetch's time. Default DefaultMinRefreshInterval.
 	MinRefreshInterval time.Duration
 	// MaxStale is how long the last good key set keeps being served while
 	// fetches fail. Past it the resolver fails closed with
@@ -106,7 +108,7 @@ type Remote struct {
 	etag        string
 	fetchedAt   time.Time     // last time the set was confirmed current
 	freshFor    time.Duration // how long after fetchedAt it stays current
-	lastAttempt time.Time
+	lastAttempt time.Time     // when the last fetch ended, well or not
 	lastErr     error
 	// blocked are the kids Block refused, and Unblock not given back.
 	blocked map[string]struct{}
@@ -238,9 +240,9 @@ const (
 	// while fetches fail.
 	logKeyMaxStale = "max_stale"
 	// logKeyRetryAfter is RemoteConfig.MinRefreshInterval: how soon after a
-	// fetch the next one may start.
+	// fetch ended the next one may start.
 	logKeyRetryAfter = "retry_after"
-	// logKeySinceAttempt is how long ago the last fetch was attempted.
+	// logKeySinceAttempt is how long ago the last fetch ended.
 	logKeySinceAttempt = "since_attempt"
 )
 
@@ -326,8 +328,8 @@ func (r *Remote) freshness(h http.Header) time.Duration {
 	return min(max(d, r.cfg.MinRefreshInterval), r.cfg.RefreshInterval)
 }
 
-// refresh fetches the document unless a fetch was attempted within
-// MinRefreshInterval. Failures are recorded, not returned: the caller decides
+// refresh fetches the document unless a fetch ended within
+// MinRefreshInterval, the one the caller waited behind among them. Failures are recorded, not returned: the caller decides
 // from the age of the set it still holds. It returns only ctx's error, when
 // the caller gave up — waiting behind another fetch, or during its own.
 //
@@ -361,7 +363,7 @@ func (r *Remote) refresh(ctx context.Context) error {
 }
 
 // refreshBehind starts a refresh without waiting for it, unless a fetch is
-// already in flight or was attempted within MinRefreshInterval.
+// already in flight or ended within MinRefreshInterval.
 func (r *Remote) refreshBehind(ctx context.Context) {
 	select {
 	case r.fetching <- struct{}{}:
@@ -375,8 +377,8 @@ func (r *Remote) releaseFetch() { <-r.fetching }
 
 // fetchHeld starts a fetch for a caller holding the fetching token, which
 // the fetch gives back when it ends, and returns a channel closed then. When
-// a fetch was attempted within MinRefreshInterval it gives the token back at
-// once and returns nil.
+// a fetch ended within MinRefreshInterval it gives the token back at once and
+// returns nil.
 func (r *Remote) fetchHeld(ctx context.Context) <-chan struct{} {
 	now := r.cfg.Now()
 	r.mu.RLock()
@@ -427,12 +429,15 @@ type fetchOutcome struct {
 	heldAge time.Duration
 }
 
-// record keeps what a fetch attempted at now found, and returns what the
-// Remote holds after it.
+// record keeps what a fetch begun at now found, and returns what the Remote
+// holds after it. The set is as current as the fetch's start, and
+// MinRefreshInterval runs from its end: counted from the start, a fetch that
+// took as long as the interval would leave none, and every caller waiting
+// behind it would fetch in turn.
 func (r *Remote) record(now time.Time, keys map[string]ed25519.PublicKey, etag string, header http.Header, notModified bool, err error) fetchOutcome {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.lastAttempt = now
+	r.lastAttempt = r.cfg.Now()
 	r.lastErr = err
 	if err != nil {
 		age := now.Sub(r.fetchedAt)

@@ -7,7 +7,7 @@ Exchanging an identity provider's token for a capability (RFC 8693). Part of the
 | Package | |
 |---|---|
 | [`github.com/oleg-tkachuk/limes/exchange`](#exchange) | 40 declarations |
-| [`github.com/oleg-tkachuk/limes/exchange/jwtverify`](#jwtverify) | 5 declarations |
+| [`github.com/oleg-tkachuk/limes/exchange/jwtverify`](#jwtverify) | 6 declarations |
 | [`github.com/oleg-tkachuk/limes/exchange/clientauth`](#clientauth) | 5 declarations |
 
 <a id="exchange"></a><a id="package-exchange"></a>
@@ -140,9 +140,9 @@ const MetadataMaxAge = time.Hour
 MetadataMaxAge is how long a client may keep a metadata document.
 
 <sub>[exchange/metadata.go](../../exchange/metadata.go)</sub>
-<a id="exchange.ErrInvalidRequest"></a><a id="exchange.ErrInvalidClient"></a><a id="exchange.ErrUnauthorizedClient"></a><a id="exchange.ErrServerError"></a><a id="exchange.ErrInvalidGrant"></a><a id="exchange.ErrInvalidTarget"></a><a id="exchange.ErrTargetExchanged"></a><a id="exchange.ErrInvalidScope"></a><a id="exchange.ErrInvalidAuthorizationDetails"></a><a id="exchange.ErrUnsupportedGrantType"></a>
+<a id="exchange.ErrInvalidRequest"></a><a id="exchange.ErrInvalidClient"></a><a id="exchange.ErrUnauthorizedClient"></a><a id="exchange.ErrServerError"></a><a id="exchange.ErrTemporarilyUnavailable"></a><a id="exchange.ErrInvalidGrant"></a><a id="exchange.ErrInvalidTarget"></a><a id="exchange.ErrTargetExchanged"></a><a id="exchange.ErrInvalidScope"></a><a id="exchange.ErrInvalidAuthorizationDetails"></a><a id="exchange.ErrUnsupportedGrantType"></a>
 
-### exchange.ErrInvalidRequest, exchange.ErrInvalidClient, exchange.ErrUnauthorizedClient, exchange.ErrServerError, exchange.ErrInvalidGrant, exchange.ErrInvalidTarget, exchange.ErrTargetExchanged, exchange.ErrInvalidScope, exchange.ErrInvalidAuthorizationDetails, exchange.ErrUnsupportedGrantType
+### exchange.ErrInvalidRequest, exchange.ErrInvalidClient, exchange.ErrUnauthorizedClient, exchange.ErrServerError, exchange.ErrTemporarilyUnavailable, exchange.ErrInvalidGrant, exchange.ErrInvalidTarget, exchange.ErrTargetExchanged, exchange.ErrInvalidScope, exchange.ErrInvalidAuthorizationDetails, exchange.ErrUnsupportedGrantType
 
 ```go
 var (
@@ -164,6 +164,14 @@ var (
 	// error Exchange and Narrow return that is no refusal wraps it, the
 	// cause kept in its chain.
 	ErrServerError error = &codedError{"exchange: server error", limes.CodeServerError, http.StatusInternalServerError, "The server could not decide on the request", limes.CategoryInternal}
+	// ErrTemporarilyUnavailable is an ErrServerError that passes on its own:
+	// a dependency — the identity provider's keys, the revocation status, a
+	// store — did not answer. The endpoint answers it 503
+	// temporarily_unavailable (RFC 6749 §4.1.2.1) with a Retry-After. It is
+	// what an ErrServerError whose chain holds an error of
+	// limes.CategoryUnavailable is answered as, and what Exchange and Narrow
+	// return for one.
+	ErrTemporarilyUnavailable error = &outageError{&codedError{"exchange: a dependency is unavailable", limes.CodeTemporarilyUnavailable, http.StatusServiceUnavailable, "The server cannot decide on the request now", limes.CategoryUnavailable}}
 	// ErrInvalidGrant is a subject token refused: not genuine, expired, or
 	// not one the client may present.
 	ErrInvalidGrant error = &codedError{"exchange: subject token refused", limes.CodeInvalidGrant, http.StatusBadRequest, "The subject token was refused", limes.CategoryUnauthenticated}
@@ -399,6 +407,8 @@ Config configures an Exchanger.
 ```go
 type Decision struct {
 	// Issue is the capability to issue, held to the grant as Policy says.
+	// Leave its ID zero: a repeated exchange is Config.Exchanges's to
+	// recognise, and its lifetime follows what the subject token has left.
 	Issue limes.IssueRequest
 	// Scopes are the scopes granted, each one the grant asked for: the
 	// token response states them as its scope (RFC 6749 §5.1, RFC 8693
@@ -427,11 +437,17 @@ type Error struct {
 	Status int `json:"-"`
 	// Code is the error code: RFC 6749 §5.2's, RFC 8707's invalid_target,
 	// RFC 9396's invalid_authorization_details, RFC 9449's DPoP codes, or
-	// temporarily_unavailable (RFC 6749 §4.1.2.1) for a client past its
-	// share of the DPoP replay cache.
+	// temporarily_unavailable (RFC 6749 §4.1.2.1): 429 for a client past
+	// its share of the DPoP replay cache, 503 for a dependency that did not
+	// answer.
 	Code string `json:"error"`
 	// Description is a fixed, client-safe sentence; never the error's text.
 	Description string `json:"error_description,omitempty"`
+	// RetryAfter is how long the client ought to wait before it asks again,
+	// sent as the Retry-After header (RFC 9110 §10.2.3): with a 503, and
+	// with the 429 of a client past its share of the replay cache. Zero:
+	// no header.
+	RetryAfter time.Duration `json:"-"`
 }
 ```
 
@@ -446,7 +462,7 @@ Error is the RFC 6749 §5.2 error response an exchange refused with: what the to
 func ErrorOf(err error) (Error, bool)
 ```
 
-ErrorOf is the error response err, an exchange's refusal or failure, is answered with, and false for an error that is none of the exchange's — which the endpoint answers as server\_error, 500. A use\_dpop\_nonce answer carries a fresh nonce in the DPoP-Nonce header (RFC 9449 §8).
+ErrorOf is the error response err, an exchange's refusal or failure, is answered with, and false for an error that is none of the exchange's — which the endpoint answers as server\_error, 500. An ErrServerError with a dependency's failure in its chain (limes.CategoryUnavailable) is answered as ErrTemporarilyUnavailable. A use\_dpop\_nonce answer carries a fresh nonce in the DPoP-Nonce header (RFC 9449 §8).
 
 <sub>[exchange/handler.go](../../exchange/handler.go)</sub>
 <a id="exchange.Exchanger"></a>
@@ -562,7 +578,9 @@ type HandlerConfig struct {
 	// subject tokens may be issued for. An error that is or wraps
 	// ErrUnauthorizedClient refuses an authenticated client that may not
 	// exchange: 400 unauthorized_client. One that is or wraps ErrServerError
-	// is the server's failure: 500 server_error, the error logged at ERROR
+	// is the server's failure: 500 server_error, or, when it wraps a
+	// dependency's outage (ErrTemporarilyUnavailable), 503
+	// temporarily_unavailable, the error logged at ERROR
 	// and kept out of the body, so name the client in it. One that wraps
 	// dpop.ErrReplayQuota is a client past its share of a replay cache, as
 	// exchange/clientauth returns: 429 temporarily_unavailable. Any other error
@@ -605,7 +623,9 @@ type IntrospectionConfig struct {
 	// RFC 7662 §2.1 requires, so the endpoint is no oracle for whoever holds
 	// a token. An error that is or wraps ErrUnauthorizedClient refuses one
 	// authenticated but not allowed to introspect: 400 unauthorized_client.
-	// One that is or wraps ErrServerError is answered 500 server_error; one
+	// One that is or wraps ErrServerError is answered 500 server_error, or, when
+	// it wraps a dependency's outage, 503 temporarily_unavailable
+	// (ErrTemporarilyUnavailable); one
 	// that wraps dpop.ErrReplayQuota, 429 temporarily_unavailable; and any
 	// other error refuses it as ErrInvalidClient, each as the token endpoint
 	// answers it (HandlerConfig.Authenticate). Required.
@@ -976,8 +996,8 @@ type Config struct {
 	// Issuer is the identity provider's issuer identifier, which a token's
 	// iss must equal. Required.
 	Issuer string
-	// Keys are the identity provider's public keys: RemoteKeys over its JWKS
-	// URL keeps them fresh. Required.
+	// Keys are the identity provider's public keys: NewRemoteKeys over its
+	// JWKS URL keeps them fresh. Required.
 	Keys *KeySource
 	// Types are the header types accepted, compared without regard to case.
 	// Empty: TypeAccessToken and TypeAccessTokenMedia, as RFC 9068 requires.
@@ -1015,9 +1035,20 @@ type KeySource struct {
 }
 ```
 
-KeySource gives the identity provider's current public keys, or an error when it has none to give: its JWKS out of reach and never fetched. That is the server's failure, answered as one, never a refusal of the token. StaticKeys and RemoteKeys make one. It names no type of the JOSE library the verifier reads keys with, so that library can change major version without changing this package's API.
+KeySource gives the identity provider's current public keys, or an error when it has none to give: its JWKS out of reach and never fetched. That is the server's failure, answered as one, never a refusal of the token. StaticKeys, NewRemoteKeys and RemoteKeys make one. A key withdrawn by the identity provider stays accepted until the next fetch: for an incident, Block refuses its kid at once and Refresh fetches the set now. It names no type of the JOSE library the verifier reads keys with, so that library can change major version without changing this package's API.
 
 <sub>[exchange/jwtverify/jwtverify.go](../../exchange/jwtverify/jwtverify.go)</sub>
+<a id="jwtverify.NewRemoteKeys"></a>
+
+#### jwtverify.NewRemoteKeys
+
+```go
+func NewRemoteKeys(ctx context.Context, cfg RemoteKeysConfig) (*KeySource, error)
+```
+
+NewRemoteKeys is a KeySource of the JWK Set at cfg.URL, fetched in the background every cfg.RefreshInterval until ctx is done. It refuses with limes.ErrInvalidConfig a config without a URL or whose URL is not https with a host, a negative interval or MaxDocumentBytes, or intervals that do not nest: MinRefreshInterval ≤ RefreshInterval ≤ MaxStale. It does not wait for the first fetch. A token naming a kid the set does not hold, or arriving while no usable set is held, fetches it again at once, within cfg.MinRefreshInterval; tokens that wait behind a fetch take its outcome. While the last fetch failed, with none succeeding since, such a kid is an error wrapping jwks.ErrUnavailable rather than a refused token: it may be a key rotated in meanwhile. The last set fetched is served while the endpoint is out of reach, for at most cfg.MaxStale; never fetched or past that, the keys are an error wrapping jwks.ErrUnavailable, the server's.
+
+<sub>[exchange/jwtverify/remote.go](../../exchange/jwtverify/remote.go)</sub>
 <a id="jwtverify.RemoteKeys"></a>
 
 #### jwtverify.RemoteKeys
@@ -1026,7 +1057,7 @@ KeySource gives the identity provider's current public keys, or an error when it
 func RemoteKeys(ctx context.Context, rawURL string, client *http.Client) (*KeySource, error)
 ```
 
-RemoteKeys is a KeySource of the JWK Set at rawURL, fetched in the background every few minutes until ctx is done. rawURL must be an https URL with a host: over anything else whoever sits on the path chooses the keys, and so the subject tokens the exchange accepts; any other is limes.ErrInvalidConfig. client fetches it; nil: a client bounded by jwks.DefaultFetchTimeout, as jwks.Remote's. Whatever the client's own redirect policy, a redirect to another scheme or host is refused, on a copy of the client: the caller's is left as it is. It does not wait for the first fetch. A token naming a kid the set does not hold, or arriving while no usable set is held, fetches it again at once, at most once per jwks.DefaultMinRefreshInterval. While the last fetch failed, with none succeeding since, such a kid is an error wrapping jwks.ErrUnavailable rather than a refused token: it may be a key rotated in meanwhile. The last set fetched is served while rawURL is out of reach, for at most jwks.DefaultMaxStale; never fetched or past that, the keys are an error wrapping jwks.ErrUnavailable, the server's. Fetches a token starts, and every failed fetch, are logged to slog.Default().
+RemoteKeys is NewRemoteKeys over rawURL and client, every other member of its config the default.
 
 <sub>[exchange/jwtverify/remote.go](../../exchange/jwtverify/remote.go)</sub>
 <a id="jwtverify.StaticKeys"></a>
@@ -1040,6 +1071,80 @@ func StaticKeys(jwks []byte) (*KeySource, error)
 StaticKeys is a KeySource of the fixed key set jwks, a JWK Set document (RFC 7517 §5). A document that is no JWK Set is refused with limes.ErrInvalidConfig.
 
 <sub>[exchange/jwtverify/jwtverify.go](../../exchange/jwtverify/jwtverify.go)</sub>
+<a id="jwtverify.KeySource.Block"></a>
+
+#### jwtverify.KeySource.Block
+
+```go
+func (k *KeySource) Block(kids ...string)
+```
+
+Block refuses kids from now on, as exchange.ErrInvalidGrant, even while the held set or the endpoint still has them: for a key the identity provider withdrew, or that leaked, which must stop verifying before the next fetch. It holds for the life of the KeySource, until Unblock.
+
+<sub>[exchange/jwtverify/jwtverify.go](../../exchange/jwtverify/jwtverify.go)</sub>
+<a id="jwtverify.KeySource.Refresh"></a>
+
+#### jwtverify.KeySource.Refresh
+
+```go
+func (k *KeySource) Refresh(ctx context.Context) error
+```
+
+Refresh fetches the key set now, whenever the last fetch was — an operator's call, which RemoteKeysConfig.MinRefreshInterval does not hold back — and returns the fetch's error, or the context's when the caller gives up first, wrapping jwks.ErrUnavailable. A key the endpoint no longer serves stops verifying when it returns nil. A fixed set (StaticKeys) has nothing to fetch, and answers nil.
+
+<sub>[exchange/jwtverify/jwtverify.go](../../exchange/jwtverify/jwtverify.go)</sub>
+<a id="jwtverify.KeySource.Unblock"></a>
+
+#### jwtverify.KeySource.Unblock
+
+```go
+func (k *KeySource) Unblock(kids ...string)
+```
+
+Unblock gives back kids Block refused: each is served again as the key set has it.
+
+<sub>[exchange/jwtverify/jwtverify.go](../../exchange/jwtverify/jwtverify.go)</sub>
+<a id="jwtverify.RemoteKeysConfig"></a>
+
+### jwtverify.RemoteKeysConfig
+
+```go
+type RemoteKeysConfig struct {
+	// URL is the identity provider's JWKS endpoint: an https URL with a
+	// host, as over anything else whoever sits on the path chooses the
+	// keys, and so the subject tokens the exchange accepts. Required.
+	URL string
+	// Client fetches it. Nil: a client bounded by
+	// jwks.DefaultFetchTimeout. Whatever its own redirect policy, a
+	// redirect to another scheme or host is refused, on a copy of it.
+	Client *http.Client
+	// RefreshInterval is how often the set is fetched in the background,
+	// whatever the endpoint's Cache-Control says: a set fetched less often
+	// could go past MaxStale while the endpoint is well. Default
+	// jwks.DefaultRefreshInterval.
+	RefreshInterval time.Duration
+	// MinRefreshInterval is how soon after a fetch a token started has
+	// ended a token may start the next, its kid unknown or no usable set
+	// held: a stream of tokens with made-up kids fetches no more often.
+	// Default jwks.DefaultMinRefreshInterval.
+	MinRefreshInterval time.Duration
+	// MaxStale is how long the last fetched set is served while fetches
+	// fail; past it the keys are jwks.ErrUnavailable. Default
+	// jwks.DefaultMaxStale.
+	MaxStale time.Duration
+	// MaxDocumentBytes caps the document fetched. Default
+	// jwks.DefaultMaxDocumentBytes.
+	MaxDocumentBytes int
+	// Logger logs the fetches a token or Refresh starts, every failed
+	// fetch, Block, Unblock, and each token refused for a blocked kid.
+	// Nil: slog.Default().
+	Logger *slog.Logger
+}
+```
+
+RemoteKeysConfig configures NewRemoteKeys. The zero intervals are those a limes verifier's jwks.Remote keeps by default for the issuer's own keys, so the two fail alike.
+
+<sub>[exchange/jwtverify/remote.go](../../exchange/jwtverify/remote.go)</sub>
 <a id="jwtverify.Verifier"></a>
 
 ### jwtverify.Verifier
@@ -1147,7 +1252,7 @@ New builds an Authenticator, refusing with limes.ErrInvalidConfig a config with 
 func (a *Authenticator) Authenticate(r *http.Request) (exchange.Client, error)
 ```
 
-Authenticate authenticates the client of r by the JWT in its client\_assertion form parameter (RFC 7523 §2.2), reading r.PostForm as the exchange's endpoints leave it, bounded. The assertion is refused unless: it is the only method the request uses, with no Authorization header; its typ is none, JWT or the explicit type; it is signed with an accepted algorithm by a key of the client its iss names; its iss and sub are that client\_id, and so is a client\_id parameter sent beside it; its aud is the issuer alone; it is unexpired and within MaxAge; and its jti is new. A refusal is exchange.ErrInvalidClient, which says nothing of the check that failed; a client past its share of the replay cache, dpop.ErrReplayQuota; the registry or the replay cache failing, exchange.ErrServerError.
+Authenticate authenticates the client of r by the JWT in its client\_assertion form parameter (RFC 7523 §2.2), reading r.PostForm as the exchange's endpoints leave it, bounded. The assertion is refused unless: it is the only method the request uses, with no Authorization header; its typ is none, JWT or the explicit type; it is signed with an accepted algorithm by a key of the client its iss names; its iss and sub are that client\_id, and so is a client\_id parameter sent beside it; its aud is the issuer alone; it is unexpired and within MaxAge; and its jti is new. A refusal is exchange.ErrInvalidClient, which says nothing of the check that failed; a client past its share of the replay cache, dpop.ErrReplayQuota; the registry or the replay cache failing, exchange.ErrServerError, or exchange.ErrTemporarilyUnavailable when it is an outage (limes.CategoryUnavailable).
 
 <sub>[exchange/clientauth/clientauth.go](../../exchange/clientauth/clientauth.go)</sub>
 <a id="clientauth.Authenticator.SigningAlgorithms"></a>

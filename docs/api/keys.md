@@ -310,9 +310,11 @@ type RemoteConfig struct {
 	RefreshInterval time.Duration
 	// MinRefreshInterval rate-limits fetches. A token with an unknown kid
 	// triggers a refetch (that is how a newly published key is picked up),
-	// but at most once per this interval, so a stream of tokens with
-	// made-up kids cannot turn the verifier into a request amplifier
-	// against the issuer. Default DefaultMinRefreshInterval.
+	// but no sooner than this after the last fetch ended, so a stream of
+	// tokens with made-up kids cannot turn the verifier into a request
+	// amplifier against the issuer. Callers that waited behind a fetch take
+	// its outcome, a failure too, so an endpoint that hangs costs each of
+	// them one fetch's time. Default DefaultMinRefreshInterval.
 	MinRefreshInterval time.Duration
 	// MaxStale is how long the last good key set keeps being served while
 	// fetches fail. Past it the resolver fails closed with

@@ -125,6 +125,7 @@ const (
 	CodeInvalidScope                Code = "invalid_scope"
 	CodeInvalidAuthorizationDetails Code = "invalid_authorization_details"
 	CodeServerError                 Code = "server_error"
+	CodeTemporarilyUnavailable      Code = "temporarily_unavailable"
 )
 
 // codeRule is one sentinel's code, its Category and, for one no refusal rule
@@ -198,6 +199,7 @@ var codeRules = []codeRule{
 	{ErrNoRevocationLineage, CodeNoRevocationLineage, http.StatusInternalServerError, "The revocation upstream names no lineage", CategoryInternal},
 	{ErrCopyCountersNotMetered, CodeCopyCountersNotMetered, http.StatusInternalServerError, "Copy limits need a verifier that meters copies", CategoryInternal},
 	{ErrCursorRepeated, CodeCursorRepeated, http.StatusBadGateway, "The store returned a cursor already fetched", CategoryUnavailable},
+	{ErrOutcomeUnknown, CodeOutcomeUnknown, http.StatusServiceUnavailable, "The store lost the answer to the call's commit", CategoryUnavailable},
 	{ErrStoreUnavailable, CodeStoreUnavailable, http.StatusServiceUnavailable, "The store is unavailable", CategoryUnavailable},
 	{ErrStoreTimeout, CodeStoreTimeout, http.StatusGatewayTimeout, "The store did not answer in time", CategoryUnavailable},
 	{ErrInvalidConfig, CodeInvalidConfig, http.StatusInternalServerError, "The server is misconfigured", CategoryInternal},
@@ -221,7 +223,6 @@ var meterCodeRules = []codeRule{
 	{nil, CodeSettleConflict, http.StatusConflict, "The reservation was settled for another amount", CategoryConflict},
 	{nil, CodeReserveConflict, http.StatusConflict, "The reservation id names another hold", CategoryConflict},
 	{nil, CodeRefundConflict, http.StatusConflict, "The refund id names another refund", CategoryConflict},
-	{nil, CodeOutcomeUnknown, http.StatusServiceUnavailable, "The store lost the answer to the call's commit", CategoryUnavailable},
 	{nil, CodeTenantBudgetBusy, http.StatusServiceUnavailable, "The tenant's calls in flight held its budget too long", CategoryUnavailable},
 	{ErrBudgetExceeded, CodeLeaseExhausted, 0, "", CategoryExhausted},
 	{ErrRequestLimitExceeded, CodeLeaseRequestsExhausted, 0, "", CategoryExhausted},

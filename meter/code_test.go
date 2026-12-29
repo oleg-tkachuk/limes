@@ -84,7 +84,7 @@ func declaredSentinels(t *testing.T) []string {
 
 // Every sentinel of the meter has a code of its own, which limes's own
 // functions answer — through a wrap too — so a consumer needs no second
-// registry: limes.Codes lists it, after every code of limes's.
+// registry: limes.Codes lists it, after every code of limes's own.
 func TestLimesKnowsEveryMeterCode(t *testing.T) {
 	var listed []string
 	for name := range meterSentinels {
@@ -118,7 +118,8 @@ func TestLimesKnowsEveryMeterCode(t *testing.T) {
 			t.Errorf("limes.Codes() lacks %q", s.code)
 		}
 	}
-	if tail := codes[len(codes)-len(meterSentinels):]; slices.ContainsFunc(tail, func(c limes.Code) bool {
+	// ErrOutcomeUnknown is limes's own, listed among its codes.
+	if tail := codes[len(codes)-len(meterSentinels)+1:]; slices.ContainsFunc(tail, func(c limes.Code) bool {
 		_, own := meterSentinels[sentinelOf(c)]
 		return !own
 	}) {

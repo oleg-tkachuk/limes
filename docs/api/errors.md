@@ -230,9 +230,9 @@ Some are families that more specific sentinels match as well, so a caller branch
 	└── ErrAlreadyExists, ErrUnitCodeMismatch, meter.ErrExternalRefConflict, …
 
 <sub>[errors.go](../../errors.go)</sub>
-<a id="limes.ErrStoreUnavailable"></a><a id="limes.ErrStoreTimeout"></a>
+<a id="limes.ErrStoreUnavailable"></a><a id="limes.ErrStoreTimeout"></a><a id="limes.ErrOutcomeUnknown"></a>
 
-### limes.ErrStoreUnavailable, limes.ErrStoreTimeout
+### limes.ErrStoreUnavailable, limes.ErrStoreTimeout, limes.ErrOutcomeUnknown
 
 ```go
 var (
@@ -241,13 +241,22 @@ var (
 	// to a call that wrote nothing, the database shutting down or starting,
 	// out of resources, or a transaction it aborted over a conflict another
 	// one won. A call that wrote and whose commit went unanswered is never
-	// this: its outcome is unknown (meter.ErrOutcomeUnknown), and sending it
-	// again could apply it twice. Answered 503, to retry.
+	// this: its outcome is unknown (ErrOutcomeUnknown), and sending it again
+	// could apply it twice. Answered 503, to retry.
 	ErrStoreUnavailable = errors.New("limes: store unavailable")
 	// ErrStoreTimeout is a statement the store cancelled past its own
 	// limit — PostgreSQL's statement_timeout or lock_timeout — the caller's
 	// context still live. It wrote nothing. Answered 504, to retry.
 	ErrStoreTimeout = errors.New("limes: store timed out")
+	// ErrOutcomeUnknown is a call whose commit the store sent and whose
+	// answer it lost: the connection failed, or the context ended, after the
+	// commit left and before the database replied. The call may have
+	// committed or not, and the error wraps the cause beside it. Only a call
+	// a repeat of which is recognised may be sent again unchanged: Issue and
+	// Delegate naming an ID, Revoke and the bulk revokes, whose repeat finds
+	// its own entries, and the meter's keyed calls (meter.ErrOutcomeUnknown
+	// is this error). Answered 503.
+	ErrOutcomeUnknown = errors.New("limes: the store lost the answer to the call's commit")
 )
 ```
 
@@ -273,7 +282,7 @@ ProblemTypeURI is the RFC 9457 type URI of the problem a code, or a refusal's Re
 func WriteErrorResponse(w http.ResponseWriter, resp ErrorResponse)
 ```
 
-WriteErrorResponse writes resp: its status, challenges, nonce and problem.
+WriteErrorResponse writes resp: its status, challenges, nonce, Retry-After and problem.
 
 <sub>[challenge.go](../../challenge.go)</sub>
 <a id="limes.Category"></a>
@@ -451,9 +460,9 @@ const (
 The codes of package meter's sentinels, which this package answers as its own (docs/errors.md, "The meter's codes").
 
 <sub>[code.go](../../code.go)</sub>
-<a id="limes.CodeInvalidClient"></a><a id="limes.CodeUnauthorizedClient"></a><a id="limes.CodeUnsupportedGrantType"></a><a id="limes.CodeInvalidGrant"></a><a id="limes.CodeInvalidTarget"></a><a id="limes.CodeInvalidScope"></a><a id="limes.CodeInvalidAuthorizationDetails"></a><a id="limes.CodeServerError"></a>
+<a id="limes.CodeInvalidClient"></a><a id="limes.CodeUnauthorizedClient"></a><a id="limes.CodeUnsupportedGrantType"></a><a id="limes.CodeInvalidGrant"></a><a id="limes.CodeInvalidTarget"></a><a id="limes.CodeInvalidScope"></a><a id="limes.CodeInvalidAuthorizationDetails"></a><a id="limes.CodeServerError"></a><a id="limes.CodeTemporarilyUnavailable"></a>
 
-#### limes.CodeInvalidClient, limes.CodeUnauthorizedClient, limes.CodeUnsupportedGrantType, limes.CodeInvalidGrant, limes.CodeInvalidTarget, limes.CodeInvalidScope, limes.CodeInvalidAuthorizationDetails, limes.CodeServerError
+#### limes.CodeInvalidClient, limes.CodeUnauthorizedClient, limes.CodeUnsupportedGrantType, limes.CodeInvalidGrant, limes.CodeInvalidTarget, limes.CodeInvalidScope, limes.CodeInvalidAuthorizationDetails, limes.CodeServerError, limes.CodeTemporarilyUnavailable
 
 ```go
 const (
@@ -465,6 +474,7 @@ const (
 	CodeInvalidScope                Code = "invalid_scope"
 	CodeInvalidAuthorizationDetails Code = "invalid_authorization_details"
 	CodeServerError                 Code = "server_error"
+	CodeTemporarilyUnavailable      Code = "temporarily_unavailable"
 )
 ```
 
@@ -520,6 +530,13 @@ type ErrorResponse struct {
 	// when the nonce cannot be given, the refusal is answered as the
 	// server's failure instead (RFC 9449 §9).
 	DPoPNonce string
+	// RetryAfter is how long the client ought to wait before it sends the
+	// request again, for the Retry-After header (RFC 9110 §10.2.3): set for
+	// a dependency that did not answer and for a full proof quota, and zero
+	// for no header otherwise. It is zero for CodeOutcomeUnknown too, whose
+	// call may have been applied: only a request the handler makes
+	// idempotent may be sent again.
+	RetryAfter time.Duration
 	// Problem is the body.
 	Problem Problem
 }
