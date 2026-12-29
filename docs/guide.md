@@ -453,8 +453,13 @@ A go-redis client sends a script again when its reply is lost; the cache
 knows its own retry, so a valid proof is not refused as replayed by it. A
 Redis out of reach is `limes.ErrStoreUnavailable`, answered 503.
 
-Run Redis with `maxmemory-policy noeviction`. Where a failover replaying
-a proof once matters, keep `Window` short or require server nonces. The key
+Run Redis with `maxmemory-policy noeviction`: past `maxmemory` a new proof
+is refused with `limes.ErrStoreUnavailable`, never accepted unrecorded. Set
+`ContextTimeoutEnabled` in the client's options: without it go-redis ignores
+a request's deadline on the socket, and a Redis that hangs holds the request
+for `ReadTimeout`, and for every retry when it has no deadline. Where a
+failover replaying a proof once matters, keep `Window` short or require
+server nonces. The key
 layout and the clock it decides by are in
 [its reference](api/dpop.md#package-redisreplay).
 

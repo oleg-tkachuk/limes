@@ -19,6 +19,10 @@
 -- score is the expiry negated, which keeps it out of the count of live ids,
 -- and which the script before this one, still run by a replica not yet
 -- upgraded, clears away as lapsed.
+--
+-- Redis over its maxmemory refuses a script's command that may grow it only
+-- while the script has written nothing. So ZADD comes before any other write,
+-- a removal among them, and what has lapsed is told by its score until then.
 local key = KEYS[1]
 local member = ARGV[1]
 local now = tonumber(ARGV[2])
@@ -26,14 +30,14 @@ local expires = tonumber(ARGV[3])
 local share = tonumber(ARGV[4])
 local call = ARGV[5]
 
-redis.call('ZREMRANGEBYSCORE', key, string.format('%.0f', -now), now)
-if redis.call('ZSCORE', key, member) then
+local found = redis.call('ZSCORE', key, member)
+if found and tonumber(found) > now then
 	if redis.call('ZSCORE', key, call) then
 		return 0
 	end
 	return 1
 end
-if redis.call('ZCOUNT', key, '(0', '+inf') >= share then
+if redis.call('ZCOUNT', key, '(' .. ARGV[2], '+inf') >= share then
 	return 2
 end
 local ttl = expires - now
@@ -43,6 +47,7 @@ if ttl <= 0 then
 end
 -- ARGV[3] as sent: a Lua number may print in exponent form.
 redis.call('ZADD', key, ARGV[3], member, '-' .. ARGV[3], call)
+redis.call('ZREMRANGEBYSCORE', key, string.format('%.0f', -now), now)
 if redis.call('PTTL', key) < ttl then
 	redis.call('PEXPIRE', key, ttl)
 end
