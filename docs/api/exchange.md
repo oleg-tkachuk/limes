@@ -382,13 +382,17 @@ type Config struct {
 	// this mode a subject token without a jti is refused; an exchange of a
 	// capability revoked or expired is refused, never issued anew; one with
 	// a proof by another key than the capability is bound to, or none for a
-	// bound one, or one for a bearer one, is refused; all with
-	// ErrInvalidGrant. One whose audience, as the policy draws it from the
-	// targets, is not the capability's is refused with ErrTargetExchanged.
+	// bound one, or one for a bearer one, is refused; so is one whose policy
+	// names another holder (Subject, OnBehalfOf, ClientID) or grants less
+	// than the capability's caveats allow; all with ErrInvalidGrant. One
+	// whose audience, as the policy draws it from the targets, is not the
+	// capability's is refused with ErrTargetExchanged.
 	// A policy that names no TTL gets the subject token's remaining
 	// lifetime, not the Issuer's default. The policy still runs on every
-	// exchange: it names the tenant. Nil: every exchange issues a capability
-	// of its own. The Issuer's store must read records back
+	// exchange: it names the tenant, and may refuse. Give each exchange of one
+	// token the same ceilings: a policy that grants what is left of a budget
+	// refuses the capability it granted before. Nil: every exchange issues a
+	// capability of its own. The Issuer's store must read records back
 	// (limes.RecordReader), as every limes.Store does.
 	Exchanges limes.ExchangeStore
 	// Now is the clock. Nil: time.Now.

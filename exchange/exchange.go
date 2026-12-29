@@ -279,13 +279,17 @@ type Config struct {
 	// this mode a subject token without a jti is refused; an exchange of a
 	// capability revoked or expired is refused, never issued anew; one with
 	// a proof by another key than the capability is bound to, or none for a
-	// bound one, or one for a bearer one, is refused; all with
-	// ErrInvalidGrant. One whose audience, as the policy draws it from the
-	// targets, is not the capability's is refused with ErrTargetExchanged.
+	// bound one, or one for a bearer one, is refused; so is one whose policy
+	// names another holder (Subject, OnBehalfOf, ClientID) or grants less
+	// than the capability's caveats allow; all with ErrInvalidGrant. One
+	// whose audience, as the policy draws it from the targets, is not the
+	// capability's is refused with ErrTargetExchanged.
 	// A policy that names no TTL gets the subject token's remaining
 	// lifetime, not the Issuer's default. The policy still runs on every
-	// exchange: it names the tenant. Nil: every exchange issues a capability
-	// of its own. The Issuer's store must read records back
+	// exchange: it names the tenant, and may refuse. Give each exchange of one
+	// token the same ceilings: a policy that grants what is left of a budget
+	// refuses the capability it granted before. Nil: every exchange issues a
+	// capability of its own. The Issuer's store must read records back
 	// (limes.RecordReader), as every limes.Store does.
 	Exchanges limes.ExchangeStore
 	// Now is the clock. Nil: time.Now.
@@ -446,8 +450,9 @@ func (e *Exchanger) claim(ctx context.Context, key limes.ExchangeKey, tokenExpir
 }
 
 // reissue hands back the capability id an earlier exchange issued, held to
-// this exchange: live, bound to the key this request proves, if any, and
-// for no audience beyond this request's targets.
+// this exchange: live, bound to the key this request proves, if any, for
+// this exchange's audience, and within what its policy grants
+// (withinDecision).
 func (e *Exchanger) reissue(ctx context.Context, id uuid.UUID, issue limes.IssueRequest) (Result, error) {
 	again, err := e.cfg.Issuer.Reissue(ctx, id)
 	switch {
@@ -465,9 +470,39 @@ func (e *Exchanger) reissue(ctx context.Context, id uuid.UUID, issue limes.Issue
 	if !slices.Equal(sortedCopy(c.Audience), sortedCopy(issue.Audience)) {
 		return Result{}, fmt.Errorf("%w: its capability is for %q, not %q", ErrTargetExchanged, c.Audience, issue.Audience)
 	}
+	if err := withinDecision(c, issue); err != nil {
+		return Result{}, err
+	}
 	res := resultOf(again)
 	res.Reissued = true
 	return res, nil
+}
+
+// withinDecision refuses c, on record for a subject token, when it is
+// another holder's than issue names or allows more than issue does: the
+// policy answers each exchange, and what it granted another client, for
+// other scopes or before it changed is not what it grants now. A capability
+// that allows less is handed back as it is. An agent's run and model are not
+// compared, since a policy may name a new run each time.
+func withinDecision(c limes.Capability, issue limes.IssueRequest) error {
+	if c.ClientID != issue.ClientID || !samePrincipal(&c.Subject, &issue.Subject) || !samePrincipal(c.OnBehalfOf, issue.OnBehalfOf) {
+		return fmt.Errorf("%w: the subject token's capability is another holder's than the policy names", ErrInvalidGrant)
+	}
+	granted := c
+	granted.Caveats = issue.Caveats
+	if err := limes.Narrows(granted, c); err != nil {
+		return errs.Errorf("%w: the subject token's capability allows more than the policy grants: %w", ErrInvalidGrant, err)
+	}
+	return nil
+}
+
+// samePrincipal reports whether a and b are one subject of one tenant, or
+// both none.
+func samePrincipal(a, b *limes.Principal) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Type == b.Type && a.TenantID == b.TenantID && a.Subject == b.Subject
 }
 
 // sortedCopy is s sorted, s left as it is.

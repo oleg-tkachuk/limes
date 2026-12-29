@@ -1,6 +1,6 @@
 # ADR-0009: One capability per subject token, on request
 
-**Status:** Accepted, amended on 2026-11-05 (below)
+**Status:** Accepted, amended on 2026-11-05 and 2026-12-30 (below)
 **Date:** 2026-10-29
 **Deciders:** Oleg Tkachuk
 **Relates to:** [ADR-0003](0003-oauth-token-exchange.md)
@@ -107,3 +107,23 @@ itself, so answering a narrower request with it would hand out more than
 was asked; a client that wants less narrows the capability it holds
 (`Exchanger.Narrow`, a `subject_token_type` of
 `exchange.IssuedTokenTypeCapability`).
+
+## Amendment, 2026-12-30
+
+Decision 4 held a hit to its key and audience alone, so the recorded
+capability went to any client that could present the subject token, however
+little the policy granted that client. On a hit, the exchange now also
+refuses, with `ErrInvalidGrant` (`withinDecision`, `exchange/exchange.go`):
+
+- a capability whose holder is not the one this exchange's decision names:
+  its `Subject`, `OnBehalfOf` or `ClientID`. A principal is compared by type,
+  tenant and subject; an agent's run and model may differ;
+- a capability whose caveats allow more than this decision's, by
+  `limes.Narrows`.
+
+A capability that allows less than the decision is handed back as it is: a
+token still yields one capability, and `Result.Scopes` stays this decision's
+answer. The lifetime is not compared, since a decision's TTL counts from
+each exchange. A policy that computes a ceiling from what is left of a budget
+grants less each time, and so refuses its own earlier capability; it should
+name the same ceiling and leave the counting to the meter.
