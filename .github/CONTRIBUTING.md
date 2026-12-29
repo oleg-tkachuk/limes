@@ -42,9 +42,11 @@ task tasklib:bump TASKLIB_VERSION=<tag>
 ```
 
 `task tasklib:check`, part of the gate, fails when the two have come
-apart. A pin moved without its lock — Renovate's pull request for a new
-library release is one, as Renovate cannot run a task — loads nothing
-until the lock follows it. On that branch, run:
+apart. A new library release arrives as a pull request that moved both
+(`.github/workflows/tasklib.yaml`), weekly or when the workflow is run by
+hand; Renovate leaves the library alone, as it cannot run a task. A pin
+moved without its lock loads nothing until the lock follows it. On that
+branch, run:
 
 ```bash
 task --yes --offline=false --download tasklib:lock
@@ -151,8 +153,7 @@ whose counters drift fails it.
   draft to hold it.
 - Renovate's own pull requests are the exception: Renovate merges them
   itself once green (`renovate.json`), those bumping workflow actions or
-  pinned tools included. The one that moves the task library's pin stays
-  red until a person has refreshed its lock.
+  pinned tools included.
 - Commit subjects follow
   [Conventional Commits](https://www.conventionalcommits.org): the release
   is computed from them (`feat` a minor; `fix`, `perf` and `security` a

@@ -84,6 +84,13 @@ export interface NewRelease {
   prerelease?: boolean;
 }
 
+// PublishedRelease is a GitHub release as a reader of its repository sees it.
+export interface PublishedRelease {
+  tag: string;
+  prerelease: boolean;
+  publishedAt: Date;
+}
+
 // PullRequestText is a pull request's title and body.
 export interface PullRequestText {
   title: string;
@@ -136,6 +143,9 @@ export interface GitHub {
   workflowRun(runId: number): Promise<WorkflowRun>;
   runJobs(runId: number): Promise<Job[]>;
   releaseExists(tag: string): Promise<boolean>;
+  // releases is the repository's newest published releases, at most
+  // PAGE_SIZE, prereleases among them.
+  releases(): Promise<PublishedRelease[]>;
   // releaseNotes is the body of tag's GitHub release, or undefined when the
   // tag has none.
   releaseNotes(tag: string): Promise<string | undefined>;
@@ -291,6 +301,12 @@ class OctokitGitHub implements GitHub {
 
   async releaseExists(tag: string): Promise<boolean> {
     return existsBy(() => this.octokit.rest.repos.getReleaseByTag({ ...this.repo, tag }));
+  }
+
+  async releases(): Promise<PublishedRelease[]> {
+    const { data } = await this.octokit.rest.repos.listReleases({ ...this.repo, per_page: PAGE_SIZE });
+    // A draft has no publishing time.
+    return data.flatMap((r) => (r.draft || !r.published_at ? [] : [{ tag: r.tag_name, prerelease: r.prerelease, publishedAt: new Date(r.published_at) }]));
   }
 
   async releaseNotes(tag: string): Promise<string | undefined> {

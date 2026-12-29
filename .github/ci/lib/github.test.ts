@@ -201,6 +201,17 @@ describe("gitHubOver", () => {
     }
   });
 
+  test("lists the published releases, and no draft", async () => {
+    const release = (tag_name: string, prerelease: boolean, published_at: string | null) => ({ tag_name, prerelease, draft: published_at === null, published_at });
+    const at = "2026-12-01T00:00:00Z";
+    const { octokit, sent } = clientAnswering(() => ({ status: 200, body: [release("v2.0.0", false, null), release("v1.1.0-rc.1", true, at), release("v1.0.0", false, at)] }));
+    assert.deepEqual(await gitHubOver(octokit, REPO).releases(), [
+      { tag: "v1.1.0-rc.1", prerelease: true, publishedAt: new Date(at) },
+      { tag: "v1.0.0", prerelease: false, publishedAt: new Date(at) },
+    ]);
+    assert.match(sent[0]?.url ?? "", /\/repos\/oleg-tkachuk\/limes\/releases\?/);
+  });
+
   test("dispatches a release", async () => {
     const { octokit, sent } = clientAnswering(() => ({ status: 204, body: {} }));
     await gitHubOver(octokit, REPO).dispatch("release", { sha: "abc", ci_run_id: "1" });
