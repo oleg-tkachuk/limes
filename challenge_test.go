@@ -67,6 +67,9 @@ func TestErrorResponse(t *testing.T) {
 		// token: the client may retry, and must not discard its token.
 		{"keys unavailable", fmt.Errorf("limes: resolve kid %q: %w", "k", jwks.ErrUnavailable), AuthSchemeBearer,
 			http.StatusServiceUnavailable, nil, false},
+		{"store unavailable", fmt.Errorf("charge: %w", ErrStoreUnavailable), AuthSchemeDPoP, http.StatusServiceUnavailable, nil, false},
+		{"store timeout", ErrStoreTimeout, AuthSchemeBearer, http.StatusGatewayTimeout, nil, false},
+		{"not found", ErrNotFound, AuthSchemeBearer, http.StatusInternalServerError, nil, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -91,6 +94,36 @@ func TestErrorResponse(t *testing.T) {
 		})
 	}
 }
+
+// An outage and a full proof quota say when to send the request again; an
+// answer the client cannot act on by waiting, and a call whose outcome is
+// unknown, do not.
+func TestErrorResponseRetryAfter(t *testing.T) {
+	_, v, _, _ := buildIssuerVerifier(t)
+	for err, want := range map[error]string{
+		ErrStoreUnavailable:         "5",
+		ErrStoreTimeout:             "5",
+		ErrRevocationUnavailable:    "5",
+		jwks.ErrUnavailable:         "10",
+		dpop.ErrReplayQuota:         "5",
+		codedAs(CodeOutcomeUnknown): "",
+		ErrExpired:                  "",
+		ErrBudgetExceeded:           "",
+		ErrInternal:                 "",
+	} {
+		w := httptest.NewRecorder()
+		WriteErrorResponse(w, v.ErrorResponse(t.Context(), err, AuthSchemeBearer))
+		if got := w.Header().Get(headerRetryAfter); got != want {
+			t.Errorf("%v: Retry-After = %q, want %q", err, got, want)
+		}
+	}
+}
+
+// codedAs is an error naming a code, as the meter's sentinels do.
+type codedAs Code
+
+func (c codedAs) Error() string          { return string(c) }
+func (c codedAs) LimesErrorCode() string { return string(c) }
 
 // A refusal says nothing the server's error text says: no kid, store or
 // issuer reaches the client.

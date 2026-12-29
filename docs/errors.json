@@ -563,6 +563,14 @@
     "permanent": false
   },
   {
+    "code": "temporarily_unavailable",
+    "status": 503,
+    "category": "unavailable",
+    "title": "The server cannot decide on the request now",
+    "type": "https://github.com/oleg-tkachuk/limes/blob/main/docs/errors.md#temporarily_unavailable",
+    "permanent": false
+  },
+  {
     "code": "tenant_budget_busy",
     "status": 503,
     "category": "unavailable",

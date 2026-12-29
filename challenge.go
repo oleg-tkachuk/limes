@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/oleg-tkachuk/limes/dpop"
 	"github.com/oleg-tkachuk/limes/internal/httpx"
+	"github.com/oleg-tkachuk/limes/jwks"
 )
 
 // How a protected resource answers a request this module refused: a status,
@@ -24,6 +26,10 @@ import (
 
 // headerWWWAuthenticate is the response header a challenge travels in.
 const headerWWWAuthenticate = "WWW-Authenticate"
+
+// headerRetryAfter is the response header ErrorResponse.RetryAfter travels
+// in, as whole seconds.
+const headerRetryAfter = "Retry-After"
 
 // mediaTypeProblem is RFC 9457 §3's media type for problem details.
 const mediaTypeProblem = "application/problem+json"
@@ -91,8 +97,35 @@ type ErrorResponse struct {
 	// when the nonce cannot be given, the refusal is answered as the
 	// server's failure instead (RFC 9449 §9).
 	DPoPNonce string
+	// RetryAfter is how long the client ought to wait before it sends the
+	// request again, for the Retry-After header (RFC 9110 §10.2.3): set for
+	// a dependency that did not answer and for a full proof quota, and zero
+	// for no header otherwise. It is zero for CodeOutcomeUnknown too, whose
+	// call may have been applied: only a request the handler makes
+	// idempotent may be sent again.
+	RetryAfter time.Duration
 	// Problem is the body.
 	Problem Problem
+}
+
+// retryAfter is ErrorResponse.RetryAfter for an outage or a full proof
+// quota: long enough that a crowd of clients does not hammer a store coming
+// back, short against the tokens' lives. A key set out of reach is not asked
+// for again sooner than jwks.DefaultMinRefreshInterval, nor the client.
+const retryAfter = 5 * time.Second
+
+// retryAfterOf is how long to wait before a request answered with code is
+// sent again, zero to say nothing.
+func retryAfterOf(code Code, category Category) time.Duration {
+	switch {
+	case code == CodeOutcomeUnknown:
+		return 0
+	case code == CodeKeysUnavailable:
+		return jwks.DefaultMinRefreshInterval
+	case category == CategoryUnavailable, code == CodeProofQuotaExceeded:
+		return retryAfter
+	}
+	return 0
 }
 
 // refusal is how a protected resource answers one kind of refusal.
@@ -134,16 +167,18 @@ var internalError = refusal{status: http.StatusInternalServerError, slug: "inter
 // A verifier with DPoP configured also advertises its algorithms in a DPoP
 // challenge, and hands out a fresh nonce with use_dpop_nonce; when it cannot
 // give one, it logs why (VerifierConfig.Logger) and answers the server's
-// failure, 500, for a challenge without a nonce is one the client cannot
-// satisfy. An error it has no answer for — ErrInvalidRequest's family but
-// ErrMalformedAuthorization, ErrNotFound, a store's own failure — is
-// answered 500, without its text.
+// failure for a challenge without a nonce is one the client cannot satisfy.
+// A dependency's failure, CategoryUnavailable, is answered with the problem
+// ProblemOf gives it: 503 for ErrStoreUnavailable, 504 for ErrStoreTimeout.
+// Any other error it has no answer for — ErrInvalidRequest's family but
+// ErrMalformedAuthorization, ErrNotFound, a store's failure that names no
+// code — is answered 500, without its text.
 func (v *Verifier) ErrorResponse(ctx context.Context, err error, scheme AuthScheme) ErrorResponse {
 	// The refusal of err's code answers it, or the first err matches
 	// (refusalOf); none, the server's fault.
 	rule, ok := refusalOf(err)
 	if !ok {
-		return internalAnswer()
+		return serverAnswer(err)
 	}
 	r, kind := rule.answer, rule.answer.slug
 	if rule.reason != "" {
@@ -158,6 +193,7 @@ func (v *Verifier) ErrorResponse(ctx context.Context, err error, scheme AuthSche
 	if cr, ok := codeRuleFor(err); ok && cr.status == r.status {
 		resp.Problem = problemOfRule(cr)
 	}
+	resp.RetryAfter = retryAfterOf(resp.Problem.Code, resp.Problem.Category)
 	if r.code == "" && !r.bare {
 		return resp
 	}
@@ -176,7 +212,7 @@ func (v *Verifier) ErrorResponse(ctx context.Context, err error, scheme AuthSche
 		if nerr != nil {
 			v.logger().ErrorContext(ctx, "limes: no DPoP nonce for a use_dpop_nonce challenge; answering the server's failure",
 				slog.Any(logKeyError, nerr), slog.String(logKeyReason, string(rule.reason)))
-			return internalAnswer()
+			return serverAnswer(nerr)
 		}
 		resp.DPoPNonce = nonce
 	}
@@ -189,6 +225,16 @@ func answer(r refusal, kind string, reason Reason) ErrorResponse {
 		Status:  r.status,
 		Problem: Problem{Type: problemTypeBase + kind, Title: r.title, Status: r.status, Reason: reason},
 	}
+}
+
+// serverAnswer is the answer to err, no refusal: a dependency's failure as
+// its code's problem, to retry, and any other as internalAnswer.
+func serverAnswer(err error) ErrorResponse {
+	r, ok := codeRuleFor(err)
+	if !ok || r.category != CategoryUnavailable || r.status == 0 {
+		return internalAnswer()
+	}
+	return ErrorResponse{Status: r.status, RetryAfter: retryAfterOf(r.code, r.category), Problem: problemOfRule(r)}
 }
 
 // internalAnswer is the server's failure, 500, with no challenge: its
@@ -237,7 +283,13 @@ func authParamChar(r rune) bool {
 	return r == 0x20 || r == 0x21 || r >= 0x23 && r <= 0x5B || r >= 0x5D && r <= 0x7E
 }
 
-// WriteErrorResponse writes resp: its status, challenges, nonce and problem.
+// delaySeconds is d as the delay-seconds of a Retry-After, rounded up.
+func delaySeconds(d time.Duration) string {
+	return strconv.FormatInt(int64((d+time.Second-1)/time.Second), 10)
+}
+
+// WriteErrorResponse writes resp: its status, challenges, nonce, Retry-After
+// and problem.
 func WriteErrorResponse(w http.ResponseWriter, resp ErrorResponse) {
 	h := w.Header()
 	for _, c := range resp.Challenges {
@@ -245,6 +297,9 @@ func WriteErrorResponse(w http.ResponseWriter, resp ErrorResponse) {
 	}
 	if resp.DPoPNonce != "" {
 		h.Set(dpop.NonceHeader, resp.DPoPNonce)
+	}
+	if resp.RetryAfter > 0 {
+		h.Set(headerRetryAfter, delaySeconds(resp.RetryAfter))
 	}
 	body, err := json.Marshal(resp.Problem)
 	if err != nil {

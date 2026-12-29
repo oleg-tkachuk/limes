@@ -226,6 +226,7 @@ func TestCheckMappingNamesAStringOnce(t *testing.T) {
 var exchangeCodes = []limes.Code{
 	limes.CodeInvalidClient, limes.CodeUnauthorizedClient, limes.CodeUnsupportedGrantType, limes.CodeInvalidGrant,
 	limes.CodeInvalidTarget, limes.CodeInvalidScope, limes.CodeInvalidAuthorizationDetails, limes.CodeServerError,
+	limes.CodeTemporarilyUnavailable,
 }
 
 // Each option leaves its component's codes out, and its alone; both leave

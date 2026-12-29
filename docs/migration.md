@@ -70,6 +70,55 @@ that is `v0.133.0`, `pgstore/v0.44.0` and `pgstore/v0.45.0`.
 | `rc.2` | `v0.123.0` | `v0.1.71` | `v0.39.0` | `v0.8.0` | — | — |
 | `rc.1` | `v0.117.0` | `v0.1.65` | `v0.35.1` | `v0.6.2` | — | — |
 
+## v0.189.0
+
+- `Verifier.ErrorResponse` answers an error that is no refusal by its code
+  when its category is `unavailable`: `store_unavailable`,
+  `outcome_unknown` and `tenant_budget_busy` with 503, `store_timeout` with
+  504, `cursor_repeated` with 502, typed and titled as `ProblemOf` gives
+  them. It answered each `internal`, 500. A client that retries on 503 now
+  retries these; an alert on 500 no longer counts them.
+- `WriteErrorResponse` sends `Retry-After` with a 429, and with a 502, 503
+  or 504 but for `outcome_unknown`. It sent none.
+- `outcome_unknown` is one of limes's own codes rather than the meter's, as a
+  `Store`'s writes answer it too: `limestest.CheckCodes` with `WithoutMeter`
+  now checks it. Its status, category and title are unchanged, and
+  `meter.ErrOutcomeUnknown` is `limes.ErrOutcomeUnknown`.
+- `NewIssuer` refuses, as `ErrInvalidConfig`, a `Store` or a `Biscuit` holding
+  a nil pointer, which panicked at the first call.
+- `Issuer.Delegate` asks the store nothing after `Insert`: a store of yours
+  that records a child past `MaxDelegationDepth`, against its contract, is no
+  longer caught there. `storetest` checks it.
+
+## exchange/v0.29.0
+
+- A dependency's outage — a store, the identity provider's keys, the
+  revocation status — is answered 503 `temporarily_unavailable` with a
+  `Retry-After`, by the token endpoint, the introspection endpoint and
+  `ErrorOf`, and `limes.CodeOf` answers `temporarily_unavailable`, category
+  `unavailable`. It was 500 `server_error`, category `internal`, the code of
+  every other failure still. The error is `ErrTemporarilyUnavailable`, which
+  matches `ErrServerError`, so a check for that one holds.
+- `ParseErrorResponse` reads a `temporarily_unavailable` with a status other
+  than 429 as `ErrTemporarilyUnavailable`; it read it as
+  `dpop.ErrReplayQuota`.
+
+## pgstore/v0.86.0
+
+- A write of `Store` — `Insert`, `Revoke`, `RevokeMatching`, `RevokeBiscuit`,
+  `ClaimExchange`, `Purge` — whose commit's answer was lost returns
+  `limes.ErrOutcomeUnknown`, wrapping the cause: `outcome_unknown`, 503. It
+  returned the driver's error alone, `internal`, 500. The write may have
+  landed; `docs/guide.md`, "Retrying a lost answer", says what may be sent
+  again.
+
+## redisreplay/v0.5.0
+
+- `Cache.Seen` over a Redis that is out of reach, loading or timing out
+  returns `limes.ErrStoreUnavailable`, wrapping the client's error:
+  `store_unavailable`, 503. It returned the client's error alone, `internal`,
+  500.
+
 ## biscuit/v0.2.0
 
 - A Biscuit block that names `limes_bind`, `limes_max_requests` or
