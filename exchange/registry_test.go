@@ -194,13 +194,20 @@ func TestTheEndpointAndProblemOfAgree(t *testing.T) {
 // in process as at the endpoint, though it wraps a limes error the client
 // could be blamed for.
 func TestAServerFailureIsTheServers(t *testing.T) {
-	for _, cause := range []error{limes.ErrInvalidCaveats, limes.ErrNotFound, jwks.ErrUnavailable, errors.New("store down")} {
+	for _, cause := range []error{limes.ErrInvalidCaveats, limes.ErrNotFound, errors.New("store down")} {
 		err := serverError(fmt.Errorf("exchange: issue: %w", cause))
 		if !errors.Is(err, ErrServerError) || !errors.Is(err, cause) || isRefusal(err) {
 			t.Errorf("serverError(%v) = %v; want an ErrServerError wrapping it", cause, err)
 		}
 		if p, ok := limes.ProblemOf(err); !ok || p.Code != limes.CodeServerError || p.Status != http.StatusInternalServerError || p.Category != limes.CategoryInternal {
 			t.Errorf("limes.ProblemOf(%v) = %+v, %v; want server_error, 500, internal", err, p, ok)
+		}
+	}
+	for _, cause := range []error{jwks.ErrUnavailable, limes.ErrStoreTimeout, fmt.Errorf("%w: x: %w", ErrServerError, limes.ErrStoreUnavailable)} {
+		err := serverError(fmt.Errorf("exchange: issue: %w", cause))
+		p, ok := limes.ProblemOf(err)
+		if !errors.Is(err, ErrServerError) || !errors.Is(err, cause) || !ok || p.Code != limes.CodeTemporarilyUnavailable || p.Status != http.StatusServiceUnavailable {
+			t.Errorf("serverError(%v) = %v, answered %+v; want an ErrTemporarilyUnavailable wrapping it, 503", cause, err, p)
 		}
 	}
 	for _, err := range []error{nil, ErrInvalidGrant, fmt.Errorf("x: %w", dpop.ErrInvalid), errPolicy} {

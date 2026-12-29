@@ -9,9 +9,11 @@ package jwtverify
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lestrrat-go/jwx/v4/jwk"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/internal/errs"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 )
 
 // The JWT access token profile (RFC 9068): the types §2.1 gives the header,
@@ -58,8 +61,8 @@ type Config struct {
 	// Issuer is the identity provider's issuer identifier, which a token's
 	// iss must equal. Required.
 	Issuer string
-	// Keys are the identity provider's public keys: RemoteKeys over its JWKS
-	// URL keeps them fresh. Required.
+	// Keys are the identity provider's public keys: NewRemoteKeys over its
+	// JWKS URL keeps them fresh. Required.
 	Keys *KeySource
 	// Types are the header types accepted, compared without regard to case.
 	// Empty: TypeAccessToken and TypeAccessTokenMedia, as RFC 9068 requires.
@@ -86,7 +89,9 @@ type Config struct {
 // KeySource gives the identity provider's current public keys, or an error
 // when it has none to give: its JWKS out of reach and never fetched. That is
 // the server's failure, answered as one, never a refusal of the token.
-// StaticKeys and RemoteKeys make one. It names no type of the JOSE library
+// StaticKeys, NewRemoteKeys and RemoteKeys make one. A key withdrawn by the
+// identity provider stays accepted until the next fetch: for an incident,
+// Block refuses its kid at once and Refresh fetches the set now. It names no type of the JOSE library
 // the verifier reads keys with, so that library can change major version
 // without changing this package's API.
 type KeySource struct {
@@ -94,6 +99,64 @@ type KeySource struct {
 	// refetch is the set fetched again, for a token whose kid keys does
 	// not hold; nil for a fixed set, which refuses such a token at once.
 	refetch func(ctx context.Context) (jwk.Set, error)
+	// refresh fetches the set for Refresh; nil for a fixed set.
+	refresh func(ctx context.Context) error
+	log     *slog.Logger
+
+	mu sync.RWMutex
+	// blocked are the kids Block refused, and Unblock not given back.
+	blocked map[string]struct{}
+}
+
+// logKeyKIDs names the kids Block and Unblock log.
+const logKeyKIDs = "kids"
+
+// Block refuses kids from now on, as exchange.ErrInvalidGrant, even while the
+// held set or the endpoint still has them: for a key the identity provider
+// withdrew, or that leaked, which must stop verifying before the next fetch.
+// It holds for the life of the KeySource, until Unblock.
+func (k *KeySource) Block(kids ...string) {
+	k.mu.Lock()
+	if k.blocked == nil {
+		k.blocked = make(map[string]struct{}, len(kids))
+	}
+	for _, kid := range kids {
+		k.blocked[kid] = struct{}{}
+	}
+	k.mu.Unlock()
+	k.log.Warn("jwtverify: kids blocked", slog.Any(logKeyKIDs, kids))
+}
+
+// Unblock gives back kids Block refused: each is served again as the key
+// set has it.
+func (k *KeySource) Unblock(kids ...string) {
+	k.mu.Lock()
+	for _, kid := range kids {
+		delete(k.blocked, kid)
+	}
+	k.mu.Unlock()
+	k.log.Info("jwtverify: kids unblocked", slog.Any(logKeyKIDs, kids))
+}
+
+// isBlocked reports whether Block refused kid.
+func (k *KeySource) isBlocked(kid string) bool {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	_, ok := k.blocked[kid]
+	return ok
+}
+
+// Refresh fetches the key set now, whenever the last fetch was — an
+// operator's call, which RemoteKeysConfig.MinRefreshInterval does not hold
+// back — and returns the fetch's error, or the context's when the caller
+// gives up first, wrapping jwks.ErrUnavailable. A key the endpoint no longer
+// serves stops verifying when it returns nil. A fixed set (StaticKeys) has
+// nothing to fetch, and answers nil.
+func (k *KeySource) Refresh(ctx context.Context) error {
+	if k.refresh == nil {
+		return nil
+	}
+	return k.refresh(ctx)
 }
 
 // StaticKeys is a KeySource of the fixed key set jwks, a JWK Set document
@@ -104,7 +167,7 @@ func StaticKeys(jwks []byte) (*KeySource, error) {
 	if err != nil {
 		return nil, errs.Errorf("%w: jwtverify: StaticKeys: %w", limes.ErrInvalidConfig, err)
 	}
-	return &KeySource{keys: func(context.Context) (jwk.Set, error) { return set, nil }}, nil
+	return &KeySource{keys: func(context.Context) (jwk.Set, error) { return set, nil }, log: slog.Default()}, nil
 }
 
 // Verifier is the exchange.SubjectVerifier for JWT access tokens (RFC 9068),
@@ -185,11 +248,15 @@ func (v *Verifier) VerifySubject(ctx context.Context, token string) (exchange.Su
 	if !slices.Contains(v.cfg.Algorithms, alg.String()) {
 		return exchange.Subject{}, fmt.Errorf("%w: alg %q is not one of %q", exchange.ErrInvalidGrant, alg, v.cfg.Algorithms)
 	}
+	kid, _ := headers.KeyID()
+	if v.cfg.Keys.isBlocked(kid) {
+		v.cfg.Keys.log.WarnContext(ctx, "jwtverify: refused a token under a blocked kid", logsafe.String("kid", kid))
+		return exchange.Subject{}, fmt.Errorf("%w: kid %q is blocked", exchange.ErrInvalidGrant, kid)
+	}
 	keys, err := v.cfg.Keys.keys(ctx)
 	if err != nil {
 		return exchange.Subject{}, err
 	}
-	kid, _ := headers.KeyID()
 	if kid != "" && v.cfg.Keys.refetch != nil {
 		if _, held := keys.LookupKeyID(kid); !held {
 			// A kid not yet held may be a key the identity provider

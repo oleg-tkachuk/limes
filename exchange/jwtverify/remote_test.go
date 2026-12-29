@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +15,7 @@ import (
 	"github.com/lestrrat-go/jwx/v4/jwa"
 	"github.com/lestrrat-go/jwx/v4/jwk"
 
+	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/exchange"
 	"github.com/oleg-tkachuk/limes/jwks"
 )
@@ -129,7 +129,7 @@ func remoteFixture(t *testing.T, srv *jwksServer) (*KeySource, *keyClock, *messa
 	t.Helper()
 	clk := &keyClock{now: testNow}
 	logs := &messages{}
-	r, err := newRemote(t.Context(), srv.URL, srv.Client(), clk.Now, slog.New(logs))
+	r, err := newRemote(t.Context(), RemoteKeysConfig{URL: srv.URL, Client: srv.Client(), Logger: slog.New(logs)}, clk.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func remoteFixture(t *testing.T, srv *jwksServer) (*KeySource, *keyClock, *messa
 		}
 		time.Sleep(remoteKeysPoll)
 	}
-	clk.advance(remoteMinRefetchInterval)
+	clk.advance(jwks.DefaultMinRefreshInterval)
 	return r.source(), clk, logs
 }
 
@@ -165,7 +165,7 @@ func TestRemoteKeysFetchAnUnknownKID(t *testing.T) {
 }
 
 // Tokens naming kids nobody published fetch the set at most once per
-// remoteMinRefetchInterval, and are refused as the token's fault.
+// jwks.DefaultMinRefreshInterval, and are refused as the token's fault.
 func TestRemoteKeysFetchAtMostOncePerInterval(t *testing.T) {
 	p := newIDP(t)
 	srv := newJWKSServer(t, p.keys)
@@ -181,7 +181,7 @@ func TestRemoteKeysFetchAtMostOncePerInterval(t *testing.T) {
 	if n := srv.fetches.Load() - before; n != 1 {
 		t.Errorf("%d fetches for two unknown kids within the interval, want 1", n)
 	}
-	clk.advance(remoteMinRefetchInterval)
+	clk.advance(jwks.DefaultMinRefreshInterval)
 	if _, err := v.VerifySubject(t.Context(), signWithKID(t, p.key, jwa.EdDSAEd25519(), TypeAccessToken, madeUpKID, accessClaims())); !errors.Is(err, exchange.ErrInvalidGrant) {
 		t.Errorf("after the interval: err = %v, want ErrInvalidGrant", err)
 	}
@@ -191,7 +191,7 @@ func TestRemoteKeysFetchAtMostOncePerInterval(t *testing.T) {
 }
 
 // While the JWKS URL fails, the last set fetched is served for up to
-// remoteMaxStale; past it the keys are jwks.ErrUnavailable, the server's
+// jwks.DefaultMaxStale; past it the keys are jwks.ErrUnavailable, the server's
 // failure, not a refusal of the token.
 func TestRemoteKeysServeAStaleSetForABoundedTime(t *testing.T) {
 	p := newIDP(t)
@@ -200,24 +200,144 @@ func TestRemoteKeysServeAStaleSetForABoundedTime(t *testing.T) {
 	v := newVerifier(t, Config{Issuer: idpIssuer, Keys: keys, Now: clock})
 	token := p.sign(t, TypeAccessToken, accessClaims())
 	srv.failing.Store(true)
-	clk.advance(remoteMaxStale - 2*remoteMinRefetchInterval)
+	clk.advance(jwks.DefaultMaxStale - 2*jwks.DefaultMinRefreshInterval)
 	if _, err := v.VerifySubject(t.Context(), token); err != nil {
 		t.Fatalf("within its bound, the last set: %v", err)
 	}
-	clk.advance(2 * remoteMinRefetchInterval)
+	clk.advance(2 * jwks.DefaultMinRefreshInterval)
 	_, err := v.VerifySubject(t.Context(), token)
 	if !errors.Is(err, jwks.ErrUnavailable) || errors.Is(err, exchange.ErrInvalidGrant) {
 		t.Errorf("past its bound: err = %v, want jwks.ErrUnavailable and no ErrInvalidGrant", err)
 	}
 }
 
-// RemoteKeys' intervals nest as jwks.Remote's must: a token's fetches no
-// more often than the set is refreshed, which is well within the time a
-// stale set is served.
-func TestRemoteKeysIntervalsNest(t *testing.T) {
-	intervals := []time.Duration{remoteMinRefetchInterval, remoteRefreshInterval, remoteMaxStale}
-	if !slices.IsSorted(intervals) {
-		t.Errorf("intervals %v, want them ascending", intervals)
+// NewRemoteKeys refuses the intervals jwks.NewRemote refuses, and takes its
+// defaults.
+func TestNewRemoteKeysRefusesABadConfig(t *testing.T) {
+	const url = "https://idp.example.com/jwks"
+	cases := map[string]struct {
+		cfg RemoteKeysConfig
+		ok  bool
+	}{
+		"defaults":                      {RemoteKeysConfig{URL: url}, true},
+		"no URL":                        {RemoteKeysConfig{}, false},
+		"negative refresh":              {RemoteKeysConfig{URL: url, RefreshInterval: -1}, false},
+		"negative rate limit":           {RemoteKeysConfig{URL: url, MinRefreshInterval: -1}, false},
+		"negative stale":                {RemoteKeysConfig{URL: url, MaxStale: -1}, false},
+		"negative document":             {RemoteKeysConfig{URL: url, MaxDocumentBytes: -1}, false},
+		"stale before due a refresh":    {RemoteKeysConfig{URL: url, RefreshInterval: 2 * jwks.DefaultMaxStale}, false},
+		"refresh inside the rate limit": {RemoteKeysConfig{URL: url, MinRefreshInterval: 2 * jwks.DefaultRefreshInterval}, false},
+	}
+	for name, tc := range cases {
+		tc.cfg.Client = &http.Client{Transport: noTransport{}}
+		tc.cfg.Logger = slog.New(slog.DiscardHandler)
+		_, err := NewRemoteKeys(t.Context(), tc.cfg)
+		if errors.Is(err, limes.ErrInvalidConfig) == tc.ok {
+			t.Errorf("%s: err = %v, want accepted = %v", name, err, tc.ok)
+		}
+	}
+}
+
+// noTransport answers no request.
+type noTransport struct{}
+
+func (noTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("no network")
+}
+
+// waitingCallers is how many tokens wait behind one fetch in
+// TestRemoteKeysWaitersTakeAFailedFetchsOutcome.
+const waitingCallers = 5
+
+// Tokens waiting behind a fetch that fails after as long as the rate limit
+// take its failure: counted from the fetch's start, the limit would have
+// passed, and each would fetch in turn.
+func TestRemoteKeysWaitersTakeAFailedFetchsOutcome(t *testing.T) {
+	p := newIDP(t)
+	srv := newJWKSServer(t, p.keys)
+	keys, clk, _ := remoteFixture(t, srv)
+	reached := make(chan struct{}, waitingCallers)
+	release := make(chan struct{})
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached <- struct{}{}
+		<-release
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	})
+	results := make(chan error, waitingCallers)
+	for range waitingCallers {
+		go func() {
+			_, err := keys.refetch(t.Context())
+			results <- err
+		}()
+	}
+	<-reached
+	clk.advance(jwks.DefaultMinRefreshInterval)
+	close(release)
+	for range waitingCallers {
+		if err := <-results; !errors.Is(err, jwks.ErrUnavailable) {
+			t.Errorf("err = %v, want jwks.ErrUnavailable", err)
+		}
+	}
+	if n := len(reached); n != 0 {
+		t.Errorf("%d more fetches reached the endpoint, want none", n)
+	}
+}
+
+// Block refuses a kid the held set has, as the token's fault, until Unblock;
+// a fixed set's too.
+func TestKeySourceBlock(t *testing.T) {
+	p := newIDP(t)
+	srv := newJWKSServer(t, p.keys)
+	remote, _, _ := remoteFixture(t, srv)
+	doc, err := json.Marshal(p.keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	static, err := StaticKeys(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := p.sign(t, TypeAccessToken, accessClaims())
+	for name, keys := range map[string]*KeySource{"remote": remote, "static": static} {
+		v := newVerifier(t, Config{Issuer: idpIssuer, Keys: keys, Now: clock})
+		keys.Block(p.kid)
+		if _, err := v.VerifySubject(t.Context(), token); !errors.Is(err, exchange.ErrInvalidGrant) {
+			t.Errorf("%s: a blocked kid: err = %v, want ErrInvalidGrant", name, err)
+		}
+		keys.Unblock(p.kid)
+		if _, err := v.VerifySubject(t.Context(), token); err != nil {
+			t.Errorf("%s: an unblocked kid: %v", name, err)
+		}
+	}
+	if err := static.Refresh(t.Context()); err != nil {
+		t.Errorf("Refresh of a fixed set: %v", err)
+	}
+}
+
+// Refresh fetches the set inside the rate limit, so a withdrawn key stops
+// verifying, and returns the fetch's failure.
+func TestRemoteKeysRefreshPicksUpAWithdrawal(t *testing.T) {
+	p, rotated := newIDP(t), newIDPKey(t, rotatedKID)
+	srv := newJWKSServer(t, p.keys, rotated.keys)
+	keys, _, _ := remoteFixture(t, srv)
+	v := newVerifier(t, Config{Issuer: idpIssuer, Keys: keys, Now: clock})
+	token := rotated.sign(t, TypeAccessToken, accessClaims())
+	if err := keys.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	srv.publish(t, p.keys)
+	if _, err := v.VerifySubject(t.Context(), token); err != nil {
+		t.Fatalf("before Refresh, the held set still has the kid: %v", err)
+	}
+	if err := keys.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.VerifySubject(t.Context(), token); !errors.Is(err, exchange.ErrInvalidGrant) {
+		t.Errorf("a withdrawn kid after Refresh: err = %v, want ErrInvalidGrant", err)
+	}
+	srv.failing.Store(true)
+	if err := keys.Refresh(t.Context()); !errors.Is(err, jwks.ErrUnavailable) {
+		t.Errorf("Refresh with the endpoint down: err = %v, want jwks.ErrUnavailable", err)
 	}
 }
 
@@ -240,7 +360,7 @@ func TestRemoteKeysUnknownKIDWhileTheURLFails(t *testing.T) {
 		}
 	}
 	srv.failing.Store(false)
-	clk.advance(remoteMinRefetchInterval)
+	clk.advance(jwks.DefaultMinRefreshInterval)
 	if _, err := v.VerifySubject(t.Context(), token); !errors.Is(err, exchange.ErrInvalidGrant) {
 		t.Errorf("recovered, kid still absent: err = %v, want ErrInvalidGrant", err)
 	}

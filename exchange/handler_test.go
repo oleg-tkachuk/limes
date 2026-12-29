@@ -13,9 +13,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/dpop"
+	"github.com/oleg-tkachuk/limes/jwks"
 )
 
 // clientHeader carries the test client's identity; the test authenticator
@@ -401,6 +403,56 @@ func TestHandlerHidesTheServersFailure(t *testing.T) {
 	w := post(t, newHandler(t, f), exchangeForm(f.idp.sign(t, typeAccessToken, accessClaims())), nil)
 	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "down") {
 		t.Errorf("status %d: %s", w.Code, w.Body)
+	}
+}
+
+// A dependency out of reach is answered 503 temporarily_unavailable with a Retry-After,
+// at the endpoint, by ErrorOf and as a client reads it: the client asks
+// again rather than give the token up.
+func TestHandlerAnswersAnOutageToRetry(t *testing.T) {
+	f := newFixture(t, fixtureConfig{})
+	for _, outage := range []error{limes.ErrStoreUnavailable, limes.ErrStoreTimeout, limes.ErrRevocationUnavailable, jwks.ErrUnavailable} {
+		f.ex.cfg.Policy = func(context.Context, Grant) (Decision, error) {
+			return Decision{}, fmt.Errorf("policy: %w", outage)
+		}
+		req := exchangeForm(f.idp.sign(t, typeAccessToken, accessClaims()))
+		w := post(t, newHandler(t, f), req, nil)
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get(headerRetryAfter) != "5" {
+			t.Errorf("%v: status %d, Retry-After %q; want 503 and 5: %s", outage, w.Code, w.Header().Get(headerRetryAfter), w.Body)
+		}
+		want, ok := ErrorOf(ErrTemporarilyUnavailable)
+		if !ok || want.Status != http.StatusServiceUnavailable || want.RetryAfter != retryAfter {
+			t.Fatalf("ErrorOf(ErrTemporarilyUnavailable) = %+v, %t", want, ok)
+		}
+		read := (*ResponseError)(nil)
+		if err := ParseErrorResponse(w.Result()); !errors.As(err, &read) || read.Response != want || !errors.Is(err, ErrServerError) { //nolint:bodyclose // a recorder's body
+			t.Errorf("%v: read as %+v (%v), want %+v", outage, read, err, want)
+		}
+		if got, ok := ErrorOf(fmt.Errorf("%w: %w", ErrServerError, outage)); !ok || got != want {
+			t.Errorf("ErrorOf(%v) = %+v, %t; want %+v", outage, got, ok, want)
+		}
+	}
+}
+
+// A client past its share of the replay cache is told when to come back.
+func TestHandlerAnswersAFullShareWithARetryAfter(t *testing.T) {
+	h := newHandler(t, newFixture(t, fixtureConfig{}))
+	w := httptest.NewRecorder()
+	h.refuse(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, tokenEndpoint, nil), dpop.ErrReplayQuota)
+	if w.Code != http.StatusTooManyRequests || w.Header().Get(headerRetryAfter) != "5" {
+		t.Errorf("status %d, Retry-After %q; want 429 and 5", w.Code, w.Header().Get(headerRetryAfter))
+	}
+}
+
+// A Retry-After that is no count of seconds is read as none, and a long one
+// as a day.
+func TestParseRetryAfter(t *testing.T) {
+	for field, want := range map[string]time.Duration{
+		"": 0, "7": 7 * time.Second, "-1": 0, "Fri, 31 Dec 1999 23:59:59 GMT": 0, "4000000000": 24 * time.Hour,
+	} {
+		if got := parseRetryAfter(field); got != want {
+			t.Errorf("parseRetryAfter(%q) = %s, want %s", field, got, want)
+		}
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -102,7 +103,9 @@ type HandlerConfig struct {
 	// subject tokens may be issued for. An error that is or wraps
 	// ErrUnauthorizedClient refuses an authenticated client that may not
 	// exchange: 400 unauthorized_client. One that is or wraps ErrServerError
-	// is the server's failure: 500 server_error, the error logged at ERROR
+	// is the server's failure: 500 server_error, or, when it wraps a
+	// dependency's outage (ErrTemporarilyUnavailable), 503
+	// temporarily_unavailable, the error logged at ERROR
 	// and kept out of the body, so name the client in it. One that wraps
 	// dpop.ErrReplayQuota is a client past its share of a replay cache, as
 	// exchange/clientauth returns: 429 temporarily_unavailable. Any other error
@@ -190,21 +193,51 @@ type Error struct {
 	Status int `json:"-"`
 	// Code is the error code: RFC 6749 §5.2's, RFC 8707's invalid_target,
 	// RFC 9396's invalid_authorization_details, RFC 9449's DPoP codes, or
-	// temporarily_unavailable (RFC 6749 §4.1.2.1) for a client past its
-	// share of the DPoP replay cache.
+	// temporarily_unavailable (RFC 6749 §4.1.2.1): 429 for a client past
+	// its share of the DPoP replay cache, 503 for a dependency that did not
+	// answer.
 	Code string `json:"error"`
 	// Description is a fixed, client-safe sentence; never the error's text.
 	Description string `json:"error_description,omitempty"`
+	// RetryAfter is how long the client ought to wait before it asks again,
+	// sent as the Retry-After header (RFC 9110 §10.2.3): with a 503, and
+	// with the 429 of a client past its share of the replay cache. Zero:
+	// no header.
+	RetryAfter time.Duration `json:"-"`
+}
+
+// headerRetryAfter is the header Error.RetryAfter travels in, as whole
+// seconds.
+const headerRetryAfter = "Retry-After"
+
+// retryAfter is Error.RetryAfter for an outage or a full share of the replay
+// cache, limes.ErrorResponse's for them.
+const retryAfter = 5 * time.Second
+
+// serverErrorOf is err, an ErrServerError holding an outage as the
+// ErrTemporarilyUnavailable it is answered as.
+func serverErrorOf(err error) error {
+	if errors.Is(err, ErrServerError) {
+		return serverError(err)
+	}
+	return err
 }
 
 // ErrorOf is the error response err, an exchange's refusal or failure, is
 // answered with, and false for an error that is none of the exchange's —
-// which the endpoint answers as server_error, 500. A use_dpop_nonce answer
+// which the endpoint answers as server_error, 500. An ErrServerError
+// with a dependency's failure in its chain (limes.CategoryUnavailable) is
+// answered as ErrTemporarilyUnavailable. A use_dpop_nonce answer
 // carries a fresh nonce in the DPoP-Nonce header (RFC 9449 §8).
 func ErrorOf(err error) (Error, bool) {
+	err = serverErrorOf(err)
 	for _, rule := range refusals {
 		if errors.Is(err, rule.err) {
-			return Error{Status: rule.status, Code: rule.code, Description: rule.description}, true
+			answer := Error{Status: rule.status, Code: rule.code, Description: rule.description}
+			if rule.code == codeTemporarilyUnavailable {
+				answer.RetryAfter = retryAfter
+			}
+			return answer, true
 		}
 	}
 	return Error{}, false
@@ -520,6 +553,8 @@ var refusals = []struct {
 	{ErrInvalidScope, http.StatusBadRequest, codeInvalidScope, "The scope was refused."},
 	{ErrInvalidAuthorizationDetails, http.StatusBadRequest, codeInvalidAuthorizationDetails, "The authorization details were refused."},
 	{ErrInvalidRequest, http.StatusBadRequest, codeInvalidRequest, "The request is malformed."},
+	// Ahead of ErrServerError, whose family it is in.
+	{ErrTemporarilyUnavailable, http.StatusServiceUnavailable, codeTemporarilyUnavailable, "The server cannot decide on the request now; retry later."},
 	{ErrServerError, http.StatusInternalServerError, codeServerError, "The server could not decide on the request."},
 }
 
@@ -527,19 +562,19 @@ var refusals = []struct {
 func (h *Handler) refuse(w http.ResponseWriter, r *http.Request, err error) {
 	answer, ok := ErrorOf(err)
 	if !ok || answer.Code == codeServerError {
-		h.write(w, http.StatusInternalServerError, errorResponse{Code: codeServerError})
+		writeError(w, errorResponse{Status: http.StatusInternalServerError, Code: codeServerError}, h.cfg.Logger)
 		return
 	}
 	switch answer.Code {
 	case codeUseDPoPNonce:
 		if !h.setNonce(w, r) {
-			h.write(w, http.StatusInternalServerError, errorResponse{Code: codeServerError})
+			writeError(w, errorResponse{Status: http.StatusInternalServerError, Code: codeServerError}, h.cfg.Logger)
 			return
 		}
 	case codeInvalidClient:
 		answer.Status = challengeClient(w, r)
 	}
-	h.write(w, answer.Status, answer)
+	writeError(w, answer, h.cfg.Logger)
 }
 
 // setNonce sets the nonce a use_dpop_nonce answer carries, reporting false,
@@ -598,6 +633,14 @@ func (h *Handler) nonce(ctx context.Context) (string, error) {
 // write writes body as a token endpoint's JSON response.
 func (h *Handler) write(w http.ResponseWriter, status int, body any) {
 	writeJSON(w, status, body, h.cfg.Logger)
+}
+
+// writeError writes answer as writeJSON does, with its Retry-After.
+func writeError(w http.ResponseWriter, answer errorResponse, log *slog.Logger) {
+	if answer.RetryAfter > 0 {
+		w.Header().Set(headerRetryAfter, strconv.FormatInt(int64((answer.RetryAfter+time.Second-1)/time.Second), 10))
+	}
+	writeJSON(w, answer.Status, answer, log)
 }
 
 // writeJSON writes body as a JSON response no cache keeps, as a token

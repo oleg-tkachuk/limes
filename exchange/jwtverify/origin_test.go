@@ -78,7 +78,7 @@ func TestRemoteKeysRefuseARedirectThatLeavesTheOrigin(t *testing.T) {
 	for name, target := range map[string]string{"to http": plain.URL, "to another host": served.URL} {
 		front := httptest.NewTLSServer(redirectTo(target))
 		t.Cleanup(front.Close)
-		r, err := newRemote(t.Context(), front.URL+movedPath, front.Client(), clock, slog.New(&messages{}))
+		r, err := newRemote(t.Context(), RemoteKeysConfig{URL: front.URL + movedPath, Client: front.Client(), Logger: slog.New(&messages{})}, clock)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -112,7 +112,7 @@ func TestRemoteKeysFollowARedirectWithinTheOrigin(t *testing.T) {
 	var consulted atomic.Int64
 	client := srv.Client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { consulted.Add(1); return nil }
-	r, err := newRemote(t.Context(), srv.URL+movedPath, client, clock, slog.New(&messages{}))
+	r, err := newRemote(t.Context(), RemoteKeysConfig{URL: srv.URL + movedPath, Client: client, Logger: slog.New(&messages{})}, clock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestRemoteKeysFollowARedirectWithinTheOrigin(t *testing.T) {
 	// srv.Client is one client, whose policy the test set above: a fresh one
 	// over its transport.
 	bare := &http.Client{Transport: srv.Client().Transport}
-	if _, err := newRemote(t.Context(), srv.URL+movedPath, bare, clock, slog.New(&messages{})); err != nil {
+	if _, err := newRemote(t.Context(), RemoteKeysConfig{URL: srv.URL + movedPath, Client: bare, Logger: slog.New(&messages{})}, clock); err != nil {
 		t.Fatal(err)
 	}
 	if bare.CheckRedirect != nil {
@@ -141,7 +141,7 @@ func TestRemoteKeysKeepTheClientsRedirectPolicy(t *testing.T) {
 	stop := errors.New("stop")
 	client := front.Client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return stop }
-	r, err := newRemote(t.Context(), front.URL+movedPath, client, clock, slog.New(&messages{}))
+	r, err := newRemote(t.Context(), RemoteKeysConfig{URL: front.URL + movedPath, Client: client, Logger: slog.New(&messages{})}, clock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestRemoteKeysStopAnEndlessRedirect(t *testing.T) {
 		http.Redirect(w, r, movedPath, http.StatusFound)
 	}))
 	t.Cleanup(loop.Close)
-	r, err := newRemote(t.Context(), loop.URL+movedPath, loop.Client(), clock, slog.New(&messages{}))
+	r, err := newRemote(t.Context(), RemoteKeysConfig{URL: loop.URL + movedPath, Client: loop.Client(), Logger: slog.New(&messages{})}, clock)
 	if err != nil {
 		t.Fatal(err)
 	}

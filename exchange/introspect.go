@@ -39,7 +39,9 @@ type IntrospectionConfig struct {
 	// RFC 7662 §2.1 requires, so the endpoint is no oracle for whoever holds
 	// a token. An error that is or wraps ErrUnauthorizedClient refuses one
 	// authenticated but not allowed to introspect: 400 unauthorized_client.
-	// One that is or wraps ErrServerError is answered 500 server_error; one
+	// One that is or wraps ErrServerError is answered 500 server_error, or, when
+	// it wraps a dependency's outage, 503 temporarily_unavailable
+	// (ErrTemporarilyUnavailable); one
 	// that wraps dpop.ErrReplayQuota, 429 temporarily_unavailable; and any
 	// other error refuses it as ErrInvalidClient, each as the token endpoint
 	// answers it (HandlerConfig.Authenticate). Required.
@@ -185,7 +187,7 @@ func (h *IntrospectionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		// An outage must not read as a token gone inactive: the gateway
 		// would refuse every request as if every token were revoked.
 		log.ErrorContext(r.Context(), "introspection failed", slog.Any("error", err))
-		writeJSON(w, http.StatusInternalServerError, errorResponse{Code: codeServerError}, log)
+		writeError(w, serverFailure(err), log)
 	default:
 		h.answerActive(r.Context(), w, log, got)
 	}
@@ -296,18 +298,28 @@ func (h *IntrospectionHandler) readRequest(w http.ResponseWriter, r *http.Reques
 	return token, client, nil
 }
 
+// serverFailure is the answer to err, the server's failure to decide:
+// ErrTemporarilyUnavailable's when a dependency did not answer, and a bare
+// server_error otherwise.
+func serverFailure(err error) errorResponse {
+	if answer, ok := ErrorOf(serverError(err)); ok && answer.Code == codeTemporarilyUnavailable {
+		return answer
+	}
+	return errorResponse{Status: http.StatusInternalServerError, Code: codeServerError}
+}
+
 // refuse answers a request that could not be read or authenticated.
 func (h *IntrospectionHandler) refuse(w http.ResponseWriter, r *http.Request, err error) {
-	status, code, description := http.StatusBadRequest, codeInvalidRequest, "The request is malformed."
+	answer := errorResponse{Status: http.StatusBadRequest, Code: codeInvalidRequest, Description: "The request is malformed."}
 	switch {
 	case errors.Is(err, ErrServerError):
-		status, code, description = http.StatusInternalServerError, codeServerError, ""
+		answer = serverFailure(err)
 	case errors.Is(err, ErrUnauthorizedClient):
-		code, description = codeUnauthorizedClient, "The client may not introspect tokens."
+		answer.Code, answer.Description = codeUnauthorizedClient, "The client may not introspect tokens."
 	case errors.Is(err, dpop.ErrReplayQuota):
-		status, code, description = http.StatusTooManyRequests, codeTemporarilyUnavailable, descriptionTemporarilyUnavailable
+		answer = errorResponse{Status: http.StatusTooManyRequests, Code: codeTemporarilyUnavailable, Description: descriptionTemporarilyUnavailable, RetryAfter: retryAfter}
 	case errors.Is(err, ErrInvalidClient):
-		status, code, description = challengeClient(w, r), codeInvalidClient, descriptionInvalidClient
+		answer = errorResponse{Status: challengeClient(w, r), Code: codeInvalidClient, Description: descriptionInvalidClient}
 	}
-	writeJSON(w, status, errorResponse{Code: code, Description: description}, h.cfg.Logger)
+	writeError(w, answer, h.cfg.Logger)
 }

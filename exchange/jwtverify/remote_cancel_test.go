@@ -24,7 +24,7 @@ const givingUpCallers = 5
 
 // A token's fetch its caller gave up on still runs, as httprc sends it
 // anyway, and counts: tokens that give up one after another within
-// remoteMinRefetchInterval reach the endpoint once, and the next token
+// jwks.DefaultMinRefreshInterval reach the endpoint once, and the next token
 // waits for that fetch and takes its set rather than start another.
 func TestRemoteKeysACancelledFetchStillCounts(t *testing.T) {
 	p := newIDP(t)
@@ -83,7 +83,7 @@ func TestRemoteKeysRefuseAnOversizedDocument(t *testing.T) {
 		_, _ = w.Write([]byte(`{"keys":[],"pad":"` + strings.Repeat("x", jwks.DefaultMaxDocumentBytes) + `"}`))
 	}))
 	t.Cleanup(srv.Close)
-	r, err := newRemote(t.Context(), srv.URL, srv.Client(), time.Now, slog.New(slog.DiscardHandler))
+	r, err := newRemote(t.Context(), RemoteKeysConfig{URL: srv.URL, Client: srv.Client(), Logger: slog.New(slog.DiscardHandler)}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
