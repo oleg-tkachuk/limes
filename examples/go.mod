@@ -18,7 +18,7 @@ replace (
 require (
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/golang-jwt/jwt/v5 v5.4.0
-	github.com/jackc/pgx/v5 v5.14.0
+	github.com/jackc/pgx/v5 v5.14.1
 	github.com/jwx-go/jwkfetch/v4 v4.0.4
 	github.com/lestrrat-go/jwx/v4 v4.8.0
 	github.com/oleg-tkachuk/limes v0.190.0
