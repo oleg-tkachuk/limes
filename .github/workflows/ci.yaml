@@ -71,6 +71,7 @@ jobs:
       biscuit: ${{ steps.filter.outputs.biscuit }}
       examples: ${{ steps.filter.outputs.examples }}
       scripts: ${{ steps.filter.outputs.scripts }}
+      tasks: ${{ steps.filter.outputs.tasks }}
       verify-tasks: ${{ steps.filter.outputs.verify-tasks }}
     steps:
       - name: Check out
