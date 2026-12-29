@@ -21,6 +21,15 @@
 // where dpop.MemoryReplayCache would refuse it; the token issued for it is
 // bound to the proof's key, which that client cannot prove it holds.
 //
+// # Retries
+//
+// A client that loses Redis's reply, to a dropped connection or a timeout,
+// sends the script again, as go-redis does by default (Options.MaxRetries).
+// Each call sends an id of its own, kept beside the proof's for as long, so
+// the second run knows the proof id for the one it recorded itself and
+// answers new again, not a replay. A proof sent twice is two calls, and the
+// second is a replay.
+//
 // # Clocks
 //
 // What is live is decided by Config.Now, the verifier's clock, which every
@@ -45,7 +54,8 @@
 // dpop.ReplayClockSkew past its check however early the proof is dated, so
 // one holder passes at most EntriesPerHolder proofs over the window plus
 // dpop.ReplayClockSkew — with the defaults 1,000 per 65 s, about 15 a
-// second. Past the bound Seen returns dpop.ErrReplayQuota and logs the
+// second. Each id is kept with its call's, 27 bytes more, which the bound
+// does not count. Past the bound Seen returns dpop.ErrReplayQuota and logs the
 // holder at WARN.
 // Nothing bounds the holders. Bound the whole cache with Redis's maxmemory
 // and the noeviction policy: past it a write fails, Seen returns the error
@@ -63,14 +73,18 @@ package redisreplay
 
 import (
 	"context"
+	"crypto/rand"
 	_ "embed"
+	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/dpop"
 
 	"github.com/oleg-tkachuk/limes/internal/errs"
@@ -112,9 +126,10 @@ var _ dpop.ReplayCache = (*Cache)(nil)
 // errNoClient is a Config with no Client.
 var errNoClient = fmt.Errorf("%w: redisreplay: Config.Client required", errs.ErrInvalidConfig)
 
-// New builds a Cache, refusing a Config with no Client or a negative share.
+// New builds a Cache, refusing a Config with no Client, a nil pointer in one
+// among them, or a negative share.
 func New(cfg Config) (*Cache, error) {
-	if cfg.Client == nil {
+	if v := reflect.ValueOf(cfg.Client); !v.IsValid() || v.Kind() == reflect.Pointer && v.IsNil() {
 		return nil, errNoClient
 	}
 	if cfg.EntriesPerHolder < 0 {
@@ -160,16 +175,20 @@ const (
 
 // Seen implements dpop.ReplayCache. A holder past its share is refused with
 // dpop.ErrReplayQuota, and logged at WARN, rather than accepted unrecorded; a
-// Redis that cannot answer returns the error, and dpop.Verifier.Verify fails
-// with it: an outage, not a refused proof.
+// Redis that cannot answer now — out of reach, too slow, loading, failing
+// over, out of memory — is limes.ErrStoreUnavailable wrapping the client's
+// error, and dpop.Verifier.Verify fails with it: an outage, not a refused
+// proof. An error of the caller's own context, and one that no retry
+// passes, such as a command the user may not run, is returned under no
+// limes sentinel.
 func (c *Cache) Seen(ctx context.Context, e dpop.ReplayEntry) (bool, error) {
 	now := c.now()
 	got, err := seenScript.Run(ctx, c.client,
 		[]string{c.key(e.Holder)},
-		member(e.JKT, e.JTI), now.UnixMilli(), ceilMilli(e.ExpiresAt), c.share,
+		member(e.JKT, e.JTI), now.UnixMilli(), ceilMilli(e.ExpiresAt), c.share, callPrefix+rand.Text(),
 	).Int64()
 	if err != nil {
-		return false, fmt.Errorf("redisreplay: record proof id: %w", err)
+		return false, failure(ctx, err)
 	}
 	switch got {
 	case seenNew:
@@ -187,8 +206,37 @@ func (c *Cache) Seen(ctx context.Context, e dpop.ReplayEntry) (bool, error) {
 	}
 }
 
+// failure is err, the client's, as Seen returns it.
+func failure(ctx context.Context, err error) error {
+	if ctx.Err() == nil && transient(err) {
+		return errs.Errorf("%w: redisreplay: record proof id: %w", limes.ErrStoreUnavailable, err)
+	}
+	return fmt.Errorf("redisreplay: record proof id: %w", err)
+}
+
+// transient reports whether err may pass on its own: Redis never answered,
+// or answered that it cannot serve the command now.
+func transient(err error) bool {
+	if answered := redis.Error(nil); !errors.As(err, &answered) {
+		return true
+	}
+	for _, is := range []func(error) bool{
+		redis.IsLoadingError, redis.IsReadOnlyError, redis.IsClusterDownError, redis.IsTryAgainError,
+		redis.IsMasterDownError, redis.IsMaxClientsError, redis.IsOOMError, redis.IsNoReplicasError,
+	} {
+		if is(err) {
+			return true
+		}
+	}
+	return false
+}
+
 // key is the sorted set holding holder's proof ids.
 func (c *Cache) key(holder string) string { return c.prefix + holder }
+
+// callPrefix starts the member a call sends for itself, which a proof id's
+// member, starting with a digit, never spells.
+const callPrefix = "c"
 
 // memberLengthSep ends the length of the thumbprint that starts a member.
 const memberLengthSep = ":"
