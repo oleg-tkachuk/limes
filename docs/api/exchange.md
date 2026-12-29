@@ -167,7 +167,8 @@ var (
 	// ErrTemporarilyUnavailable is an ErrServerError that passes on its own:
 	// a dependency — the identity provider's keys, the revocation status, a
 	// store — did not answer. The endpoint answers it 503
-	// temporarily_unavailable (RFC 6749 §4.1.2.1) with a Retry-After. It is
+	// temporarily_unavailable (RFC 6749 §4.1.2.1) with a Retry-After, but
+	// for limes.ErrOutcomeUnknown, whose write may have been applied. It is
 	// what an ErrServerError whose chain holds an error of
 	// limes.CategoryUnavailable is answered as, and what Exchange and Narrow
 	// return for one.
@@ -446,7 +447,8 @@ type Error struct {
 	// RetryAfter is how long the client ought to wait before it asks again,
 	// sent as the Retry-After header (RFC 9110 §10.2.3): with a 503, and
 	// with the 429 of a client past its share of the replay cache. Zero:
-	// no header.
+	// no header, as for a store that lost the answer to a commit
+	// (limes.ErrOutcomeUnknown), whose write may have been applied.
 	RetryAfter time.Duration `json:"-"`
 }
 ```
@@ -462,7 +464,7 @@ Error is the RFC 6749 §5.2 error response an exchange refused with: what the to
 func ErrorOf(err error) (Error, bool)
 ```
 
-ErrorOf is the error response err, an exchange's refusal or failure, is answered with, and false for an error that is none of the exchange's — which the endpoint answers as server\_error, 500. An ErrServerError with a dependency's failure in its chain (limes.CategoryUnavailable) is answered as ErrTemporarilyUnavailable. A use\_dpop\_nonce answer carries a fresh nonce in the DPoP-Nonce header (RFC 9449 §8).
+ErrorOf is the error response err, an exchange's refusal or failure, is answered with, and false for an error that is none of the exchange's — which the endpoint answers as server\_error, 500. An ErrServerError with a dependency's failure in its chain (limes.CategoryUnavailable) is answered as ErrTemporarilyUnavailable, with no RetryAfter when the outage is limes.ErrOutcomeUnknown, as limes.ErrorResponse has none. A use\_dpop\_nonce answer carries a fresh nonce in the DPoP-Nonce header (RFC 9449 §8).
 
 <sub>[exchange/handler.go](../../exchange/handler.go)</sub>
 <a id="exchange.Exchanger"></a>
