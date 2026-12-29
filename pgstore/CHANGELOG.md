@@ -2,6 +2,30 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.88.1](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.88.0...pgstore%2Fv0.88.1) (2026-12-29)
+
+### Bug Fixes
+
+* **deps:** update module github.com/jackc/pgx/v5 to v5.14.1 ([86078da](https://github.com/oleg-tkachuk/limes/commit/86078da65c8e92b62d9814a37ca106c1417dc09e))
+* **deps:** update module github.com/jackc/pgx/v5 to v5.14.1 ([#1196](https://github.com/oleg-tkachuk/limes/issues/1196)) ([106224c](https://github.com/oleg-tkachuk/limes/commit/106224cacfb78e5baef2700c093a3ec9f058fe12))
+
+### Dependencies
+
+* require limes v0.190.1
+
+## [0.88.0](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.87.0...pgstore%2Fv0.88.0) (2026-12-29)
+
+### ⚠ BREAKING CHANGES
+
+* **pgstore:** DeleteUsage answers limes.ErrConflict where holds of the
+  capability keep being made while it runs. ReleaseExpired, ReleaseMatching,
+  SetTenantBudget, DeleteUsage and PurgeOrphans answer a second deadlock
+  limes.ErrStoreUnavailable, store_unavailable, 503, rather than internal, 500.
+
+### Bug Fixes
+
+* **pgstore:** close three races between leases, holds and resets ([6d44cd8](https://github.com/oleg-tkachuk/limes/commit/6d44cd8643b1e8ec6ae241e8d1627f343e8be0a5))
+
 ## [0.87.0](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.86.0...pgstore%2Fv0.87.0) (2026-12-29)
 
 ### ⚠ BREAKING CHANGES

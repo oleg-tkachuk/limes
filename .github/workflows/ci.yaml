@@ -36,12 +36,11 @@ concurrency:
 # Pinned tools, one place each. A floating tool changes what the gate checks
 # with no commit of ours in between.
 env:
-  # renovate: datasource=github-releases depName=go-task/task
-  TASK_VERSION: "3.55.0"
-  # The SHA256 of that release's task_linux_amd64.tar.gz, from its
+  # Task, and the SHA256 of that release's task_linux_amd64.tar.gz, from its
   # task_checksums.txt: setup-task refuses an archive that does not match,
   # so a release replaced under the same tag fails the run. Renovate moves
-  # TASK_VERSION alone; a bump fails here until this follows it.
+  # the two lines together (renovate.json), here and in tasklib.yaml.
+  TASK_VERSION: "3.55.0"
   TASK_SHA256: "82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03"
   # renovate: datasource=pypi depName=zizmor
   ZIZMOR_VERSION: "1.34.0"
@@ -72,6 +71,7 @@ jobs:
       biscuit: ${{ steps.filter.outputs.biscuit }}
       examples: ${{ steps.filter.outputs.examples }}
       scripts: ${{ steps.filter.outputs.scripts }}
+      tasks: ${{ steps.filter.outputs.tasks }}
       verify-tasks: ${{ steps.filter.outputs.verify-tasks }}
     steps:
       - name: Check out

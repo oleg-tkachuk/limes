@@ -4,14 +4,15 @@ name: CodeQL
 # scanning alerts. Separate from ci.yaml: an alert is triaged on the Security
 # tab rather than blocking a merge.
 
-# A change that touches only documentation analyses nothing new; paths-ignore
-# skips the run. The weekly schedule still covers everything.
+# A change that touches only documentation or the Taskfile analyses nothing
+# new; paths-ignore skips the run. The weekly schedule still covers everything.
 on:
   push:
     branches: [main]
-    paths-ignore: &docs
-      # Documentation only. Mirrors INERT in .github/ci/changes.ts;
-      # .github/ci/changes.test.ts fails when the two disagree.
+    paths-ignore: &unanalysed
+      # Documentation, and the Taskfile with its lock. Mirrors INERT and
+      # TASK_FILES in .github/ci/changes.ts; .github/ci/changes.test.ts fails
+      # when they disagree.
       - "**/*.md"
       - LICENSE
       - NOTICE
@@ -21,8 +22,11 @@ on:
       - "**/*.jpeg"
       - "**/*.svg"
       - "**/*.gif"
+      - Taskfile.yaml
+      - .taskrc.yml
+      - ".task/**/*"
   pull_request:
-    paths-ignore: *docs
+    paths-ignore: *unanalysed
   schedule:
     # Weekly, so new queries reach code that has not changed.
     - cron: "17 4 * * 1"

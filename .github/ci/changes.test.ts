@@ -6,11 +6,11 @@ import { after, before, describe, test } from "node:test";
 
 import { parse } from "yaml";
 
-import { ALL_GROUPS, candidateRange, changesNotes, changesOutputs, changesSummary, checkedGroups, classify, Group, INERT, OUTPUT_CHANGELOGS, OUTPUT_CODE, OUTPUT_RELEVANT, OUTPUT_VERIFY_TASKS, PUSH_EVENT, reachedGroups, reachesCode, READ_BY_TESTS, GENERATED_DOCS, SCRIPTS_TASKS, VERIFY_GATE, verifyTasks } from "./changes.ts";
+import { ALL_GROUPS, candidateRange, changesNotes, changesOutputs, changesSummary, checkedGroups, classify, Group, INERT, OUTPUT_CHANGELOGS, OUTPUT_CODE, OUTPUT_RELEVANT, OUTPUT_VERIFY_TASKS, PUSH_EVENT, reachedGroups, reachesCode, READ_BY_TESTS, GENERATED_DOCS, SCRIPTS_TASKS, TASK_FILES, VERIFY_GATE, verifyTasks } from "./changes.ts";
 import { globToRegExp } from "./lib/glob.ts";
 import { tempRepo, type TempRepo } from "./lib/temp-repo.ts";
 
-// CODEQL is the workflow whose paths-ignore must be INERT.
+// CODEQL is the workflow whose paths-ignore must be INERT and TASK_FILES.
 const CODEQL = new URL("../workflows/codeql.yaml", import.meta.url);
 // CI is the workflow whose changes job runs this script.
 const CI = new URL("../workflows/ci.yaml", import.meta.url);
@@ -52,10 +52,11 @@ describe("globToRegExp", () => {
   }
 });
 
-test("codeql.yaml ignores exactly the inert paths", () => {
+test("codeql.yaml ignores exactly the inert paths and the task files", () => {
   const workflow = parse(readFileSync(CODEQL, "utf8"));
-  assert.deepEqual([...workflow.on.push["paths-ignore"]].sort(), [...INERT].sort());
-  assert.deepEqual([...workflow.on.pull_request["paths-ignore"]].sort(), [...INERT].sort());
+  const ignored = [...INERT, ...TASK_FILES].sort();
+  assert.deepEqual([...workflow.on.push["paths-ignore"]].sort(), ignored);
+  assert.deepEqual([...workflow.on.pull_request["paths-ignore"]].sort(), ignored);
 });
 
 // A push run vouches for releases and says whether main is green, so it
@@ -198,11 +199,15 @@ describe("reachedGroups", () => {
     ["a CI script", [".github/ci/changes.ts"], [Group.Scripts]],
     ["the release tooling", [".github/release/modules.cjs"], [Group.Scripts]],
     ["two modules", ["pgstore/a.go", "otelmetric/b.go"], [Group.Otelmetric, Group.Pgstore]],
-    // What decides what CI runs reaches every check.
+    ["the Taskfile", ["Taskfile.yaml"], [Group.Tasks]],
+    ["Task's settings", [".taskrc.yml"], [Group.Tasks]],
+    ["a bump of the task library", ["Taskfile.yaml", ".task/remote/git.github.com.go.0.yaml", ".task/remote/git.github.com.go.0.checksum"], [Group.Tasks]],
+    ["the Taskfile and a module", ["Taskfile.yaml", "pgstore/a.go"], [Group.Pgstore, Group.Tasks]],
+    // What else decides what CI runs reaches every check.
     ["a workflow", [".github/workflows/ci.yaml"], [...ALL_GROUPS]],
     ["the setup action", [".github/actions/setup-ci/action.yml"], [...ALL_GROUPS]],
     ["the cache action", [".github/actions/go-cache/action.yml"], [...ALL_GROUPS]],
-    ["the Taskfile", ["Taskfile.yaml"], [...ALL_GROUPS]],
+    ["a Taskfile Task prefers", ["Taskfile.yml"], [...ALL_GROUPS]],
     ["a pinned tool", ["tools/go.mod"], [...ALL_GROUPS]],
     ["the root go.mod", ["go.mod"], [...ALL_GROUPS]],
     ["the linter's configuration", [".golangci.yml"], [...ALL_GROUPS]],
@@ -216,6 +221,7 @@ describe("reachedGroups", () => {
 describe("verifyTasks", () => {
   test("the scripts alone run the scripts' part", () => assert.equal(verifyTasks(new Set([Group.Scripts])), SCRIPTS_TASKS));
   test("anything more runs the whole gate", () => assert.equal(verifyTasks(new Set([Group.Scripts, Group.Root])), VERIFY_GATE));
+  test("the Taskfile alone runs the whole gate", () => assert.equal(verifyTasks(new Set([Group.Tasks])), VERIFY_GATE));
   test("a nested module runs the whole gate", () => assert.equal(verifyTasks(new Set([Group.Pgstore])), VERIFY_GATE));
   // The Verify job splits the value into task names: it is only ever one of
   // the two fixed strings.

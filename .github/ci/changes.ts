@@ -7,10 +7,11 @@
 // after it report as skipped; `verify-tasks` names what the Verify job runs.
 //
 // A path reaches the group whose directory holds it. One that decides what
-// CI runs — a workflow, the setup action, the Taskfile, a pinned tool, the
-// root go.mod — reaches every group, and so does a path no group claims and
-// that is not documentation: it is the root module's code, or something
-// nobody has classified yet, and either is checked by default, not skipped.
+// CI runs — a workflow, the setup action, a pinned tool, the root go.mod —
+// reaches every group; the Taskfile and the lock of its library reach only
+// the Verify job, whose gate runs their tasks. A path no group claims and
+// that is not documentation reaches the root: it is that module's code, or
+// something nobody has classified yet, and is checked by default, not skipped.
 //
 // A push that created the branch reports an all-zero BEFORE, a force-push can
 // name a commit this clone does not have, and a run by hand names none at
@@ -34,7 +35,7 @@ import { definesCi } from "./merge-policy.ts";
 // INERT are the paths that change nothing CI checks, as GitHub's path filters
 // spell them. An EXCLUSION list, and the direction matters: a file type nobody
 // has thought about yet is relevant by default. codeql.yaml's paths-ignore is
-// this list; changes.test.ts fails when the two disagree.
+// this list and TASK_FILES; changes.test.ts fails when they disagree.
 export const INERT: readonly string[] = [
   "**/*.md",
   "LICENSE",
@@ -46,6 +47,12 @@ export const INERT: readonly string[] = [
   "**/*.svg",
   "**/*.gif",
 ];
+
+// TASK_FILES are the Taskfile, Task's settings and the lock of the shared task
+// library: they hold no code of a module, so the whole Verify gate checks
+// them and no module's own jobs do. Only the names in use are listed: a
+// Taskfile under another name Task reads reaches every group.
+export const TASK_FILES: readonly string[] = ["Taskfile.yaml", ".taskrc.yml", ".task/**/*"];
 
 // Group names a set of checks a change can reach, and the step output that
 // says whether it does.
@@ -60,12 +67,15 @@ export const Group = {
   Examples: "examples",
   // Scripts is the TypeScript the workflows run and the release tooling.
   Scripts: "scripts",
+  // Tasks is TASK_FILES. Of the jobs that build a module, Verify alone runs.
+  Tasks: "tasks",
 } as const;
 export type Group = (typeof Group)[keyof typeof Group];
 
-// GROUP_DIRS is the directory each group but the root holds. Every nested
-// module of .github/release/modules.cjs has a group: module-lists.test.ts.
-export const GROUP_DIRS: Readonly<Record<Exclude<Group, typeof Group.Root>, readonly string[]>> = {
+// GROUP_DIRS is the directory each group but the root and the tasks holds.
+// Every nested module of .github/release/modules.cjs has a group:
+// module-lists.test.ts.
+export const GROUP_DIRS: Readonly<Record<Exclude<Group, typeof Group.Root | typeof Group.Tasks>, readonly string[]>> = {
   pgstore: ["pgstore/"],
   redisreplay: ["redisreplay/"],
   otelmetric: ["otelmetric/"],
@@ -152,6 +162,9 @@ export function groupsOf(path: string): readonly Group[] {
   }
   if (matchesAny(path, INERT)) {
     return [];
+  }
+  if (matchesAny(path, TASK_FILES)) {
+    return [Group.Tasks];
   }
   for (const [group, dirs] of Object.entries(GROUP_DIRS)) {
     if (dirs.some((d) => path.startsWith(d))) {
