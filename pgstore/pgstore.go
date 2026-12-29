@@ -94,7 +94,7 @@
 // off. Config.CheckTenant lets a consumer that keeps its own
 // tenants refuse one it does not hold.
 //
-// A call whose request names its tenant — Insert, ListByPrincipal,
+// A call whose request names its tenant — Insert, CheckTenant, ListByPrincipal,
 // RevokeMatching, ExchangedFor, ClaimExchange, Bump, Charge, Reserve,
 // Settle, Release, Lease, SettleLease, ListTenantReservations,
 // GetTenantBudget, SetTenantBudget, the erasers, and ReleaseMatching,
@@ -338,13 +338,14 @@ type Config struct {
 	// tenant.
 	Scope func(ctx context.Context, tx pgx.Tx) error
 	// CheckTenant, when set, runs in Insert's transaction before the record
-	// is written, for a consumer that keeps its own tenants: it returns
+	// is written, and in Store.CheckTenant's, which an Issuer asks before it
+	// signs a capability on record again and which must write nothing, for a consumer that keeps its own tenants: it returns
 	// limes.ErrUnknownTenant for a tenant it does not hold and
-	// limes.ErrTenantDeleted for one in the trash, which Insert returns
+	// limes.ErrTenantDeleted for one in the trash, which both return
 	// as they are. Nil: every tenant is one the store can mint for.
 	CheckTenant func(ctx context.Context, tx pgx.Tx, tenant uuid.UUID) error
 	// CheckScope runs after Scope in the transaction of every call whose
-	// request names its tenant — Insert, ListByPrincipal, RevokeMatching,
+	// request names its tenant — Insert, CheckTenant, ListByPrincipal, RevokeMatching,
 	// ExchangedFor, ClaimExchange, Bump, Charge, Reserve, Settle, Release,
 	// Lease, SettleLease, ListTenantReservations, GetTenantBudget,
 	// SetTenantBudget, EraseTenant, EraseTenantRecords, EraseTenantUsage, and

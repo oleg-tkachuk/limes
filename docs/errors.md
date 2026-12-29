@@ -451,7 +451,8 @@ An error an `Exchanger` returns that is no refusal of the client's — the
 issuer, a store or the policy failing — matches `exchange.ErrServerError`,
 and `limes.ProblemOf` answers it as the endpoint does: `server_error`, 500,
 or `temporarily_unavailable`, 503 with a `Retry-After`, when it wraps a
-dependency's outage (`exchange.ErrTemporarilyUnavailable`). One mapping of the categories covers
+dependency's outage (`exchange.ErrTemporarilyUnavailable`); with none when
+that is `limes.ErrOutcomeUnknown`, whose write may have been applied. One mapping of the categories covers
 the exchange. A consumer that runs no exchange never meets these codes,
 and may leave them out of a check of its mapping
 (`limestest.WithoutExchange`).

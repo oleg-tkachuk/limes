@@ -20,7 +20,11 @@ type lossyStore struct {
 	inserts int
 	// hidden answers every GetRecord as a store scoped to another tenant.
 	hidden bool
+	// closed is what CheckTenant refuses every tenant with, nil for none.
+	closed error
 }
+
+func (s *lossyStore) CheckTenant(context.Context, uuid.UUID) error { return s.closed }
 
 func (s *lossyStore) Insert(ctx context.Context, req limes.InsertRequest) error {
 	s.inserts++
@@ -210,6 +214,90 @@ func TestARepeatedIssuanceIsLive(t *testing.T) {
 	s.clock.now = s.clock.now.Add(repeatTTL)
 	if _, err := s.issuer.Issue(ctx, expired); !errors.Is(err, limes.ErrExpired) {
 		t.Errorf("a repeat of an expired capability: err = %v, want ErrExpired", err)
+	}
+}
+
+// A capability on record is not signed again, by a repeat or by Reissue, for
+// a tenant the store no longer mints for: it is refused as an issuance is.
+func TestACapabilityOfAClosedTenantIsNotSignedAgain(t *testing.T) {
+	ctx := t.Context()
+	s := newRepeatStack(t)
+	req := s.request()
+	issued, err := s.issuer.Issue(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := limes.DelegateRequest{
+		ID: uuid.NewV7(), Parent: s.verified(issued.Token), InheritCaveats: true,
+		Subject: limes.Principal{Type: limes.PrincipalTypeAgent, Subject: "worker"},
+	}
+	if _, err := s.issuer.Delegate(ctx, child); err != nil {
+		t.Fatal(err)
+	}
+	for closed, want := range map[error]error{
+		limes.ErrUnknownTenant:    limes.ErrUnknownTenant,
+		limes.ErrTenantDeleted:    limes.ErrTenantDeleted,
+		limes.ErrTenantErased:     limes.ErrTenantGone,
+		limes.ErrStoreUnavailable: limes.ErrStoreUnavailable,
+		nil:                       nil,
+	} {
+		s.store.closed = closed
+		for name, call := range map[string]func() (limes.IssueResult, error){
+			"Issue":    func() (limes.IssueResult, error) { return s.issuer.Issue(ctx, req) },
+			"Delegate": func() (limes.IssueResult, error) { return s.issuer.Delegate(ctx, child) },
+			"Reissue":  func() (limes.IssueResult, error) { return s.issuer.Reissue(ctx, req.ID) },
+		} {
+			res, err := call()
+			if !errors.Is(err, want) || errors.Is(err, limes.ErrRevoked) || (res.Token == "") != (want != nil) {
+				t.Errorf("%s with the tenant refused as %v: err = %v, token %q; want %v", name, closed, err, res.Token, want)
+			}
+		}
+	}
+}
+
+// An ID needs a store that reads records back: over any other, a request
+// naming one is the server's misconfiguration, found before anything is
+// recorded rather than at the repeat, as another grant's.
+func TestARequestedIDNeedsAStoreThatReadsRecords(t *testing.T) {
+	ctx := t.Context()
+	s := newRepeatStack(t)
+	issued, err := s.issuer.Issue(ctx, s.request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := limes.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := limes.NewSigner(limes.SignerConfig{KeyID: key.KeyID, Key: key.Private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := limes.NewIssuer(limes.IssuerConfig{Signer: signer, Store: insertOnly{s.store}, IssuerName: exampleIssuerName, Now: s.clock.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := s.request()
+	child := limes.DelegateRequest{
+		ID: uuid.NewV7(), Parent: s.verified(issued.Token), InheritCaveats: true,
+		Subject: limes.Principal{Type: limes.PrincipalTypeAgent, Subject: "worker"},
+	}
+	before := s.store.inserts
+	if _, err := issuer.Issue(ctx, req); !errors.Is(err, limes.ErrInvalidConfig) {
+		t.Errorf("Issue naming an ID: err = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := issuer.Delegate(ctx, child); !errors.Is(err, limes.ErrInvalidConfig) {
+		t.Errorf("Delegate naming an ID: err = %v, want ErrInvalidConfig", err)
+	}
+	if s.store.inserts != before {
+		t.Errorf("the refused requests reached the store %d times", s.store.inserts-before)
+	}
+	req.ID, child.ID = uuid.Nil(), uuid.Nil()
+	if _, err := issuer.Issue(ctx, req); err != nil {
+		t.Errorf("Issue naming no ID: %v", err)
+	}
+	if _, err := issuer.Delegate(ctx, child); err != nil {
+		t.Errorf("Delegate naming no ID: %v", err)
 	}
 }
 

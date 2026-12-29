@@ -52,7 +52,8 @@ var (
 	// ErrTemporarilyUnavailable is an ErrServerError that passes on its own:
 	// a dependency — the identity provider's keys, the revocation status, a
 	// store — did not answer. The endpoint answers it 503
-	// temporarily_unavailable (RFC 6749 §4.1.2.1) with a Retry-After. It is
+	// temporarily_unavailable (RFC 6749 §4.1.2.1) with a Retry-After, but
+	// for limes.ErrOutcomeUnknown, whose write may have been applied. It is
 	// what an ErrServerError whose chain holds an error of
 	// limes.CategoryUnavailable is answered as, and what Exchange and Narrow
 	// return for one.

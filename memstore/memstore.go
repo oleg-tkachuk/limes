@@ -549,6 +549,10 @@ func (s *Store) ancestorsLocked(id uuid.UUID) ([]limes.Capability, error) {
 	return out, nil
 }
 
+// CheckTenant implements limes.TenantChecker: a tenant whose usage
+// EraseTenantUsage removed is limes.ErrTenantErased, as Insert answers it.
+func (s *Store) CheckTenant(_ context.Context, tenant uuid.UUID) error { return s.notErased(tenant) }
+
 // markErased marks tenant erased.
 func (s *Store) markErased(tenant uuid.UUID) {
 	s.mu.Lock()
@@ -2467,6 +2471,7 @@ func max0(n limes.Nanos) limes.Nanos {
 // implement the contract either.
 var (
 	_ limes.TenantRecordEraser      = (*Store)(nil)
+	_ limes.TenantChecker           = (*Store)(nil)
 	_ limes.Store                   = (*Store)(nil)
 	_ limes.RevocationLineageLookup = (*Store)(nil)
 	_ limes.IssuanceStore           = (*Store)(nil)

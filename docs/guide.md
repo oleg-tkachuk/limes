@@ -934,7 +934,9 @@ over a store that lost the answer to their commit:
 - **`Issue` and `Delegate`** are safe to send again when the request names
   its `ID`. A repeat returns the capability on record and its token, and
   issues nothing. The same `ID` for another grant is `ErrAlreadyExists`; a
-  capability expired or revoked since is `ErrExpired` or `ErrRevoked`.
+  capability expired or revoked since is `ErrExpired` or `ErrRevoked`, and
+  a tenant closed since is refused as `Issue` refuses it (`TenantChecker`).
+  A store that is no `RecordReader` refuses an `ID` with `ErrInvalidConfig`.
   Without an `ID`, a repeat issues another capability, and one the first
   try recorded stays on record until it expires, its token never handed out.
 - **`Revoke`**, `RevokeMatching` and `RevokeBiscuit` are always safe to send
@@ -1805,7 +1807,9 @@ token's.
   `WithAllTenantsReadOnly`.
 - `Config.CheckTenant` runs in `Insert`'s transaction, so a consumer that
   keeps its own tenants answers `ErrUnknownTenant` and `ErrTenantDeleted`
-  from the snapshot the record is written in.
+  from the snapshot the record is written in. `Store.CheckTenant` runs it
+  too, before the issuer signs a capability on record again, so it must
+  write nothing.
 
 `onCharged`, a bump's `onBumped` and a refund's `onRefunded` run on the
 store's own transaction, which `TxFrom` reads from the context and which is theirs only
@@ -1868,7 +1872,7 @@ Elsewhere, implement these:
 
 | Interface | Stores | Transactions needed? |
 |---|---|---|
-| `Store` = `IssuanceStore` + admin | Capability records + revocations; an `Issuer` needs only `IssuanceStore` (`Insert`, `IsRevoked`), and a `RecordReader` too to `Reissue` | No |
+| `Store` = `IssuanceStore` + admin | Capability records + revocations; an `Issuer` needs only `IssuanceStore` (`Insert`, `IsRevoked`), and a `RecordReader` too to `Reissue` or to take a request that names its `ID` | No |
 | `BulkRevoker` | Revokes a tenant's capabilities by subject, on-behalf-of, client, session, agent run or subject issuer (optional; `storetest` checks it through `Env.BulkRevoker`) | No |
 | `ExchangeStore` | Which capability each subject token was exchanged for (only for `exchange.Config.Exchanges`; `storetest` checks it through `Env.Exchanges`) | No |
 | `BiscuitRevocationStore` | Revoked Biscuit copies (only if you accept Biscuits) | No |
@@ -1878,6 +1882,7 @@ Elsewhere, implement these:
 | `RecordLister` | Lists one tenant's capability records with their dispositions, filtered and paged either way (optional; a type of its own beside `Store`) | No |
 | `RecordListingReader` | Reads one record with its disposition, by the rules `RecordLister` and `RecordCensus` share (optional; a type of its own beside `RecordLister`) | No |
 | `RecordReporter` = `RecordLister` + `RecordListingReader` | Lists a tenant's records and reads one; `memstore.NewCensus` and `pgstore.NewCensus` return a `Census` that is both, and a `RecordCensus` | No |
+| `TenantChecker` | Whether a tenant may be minted for, asked before a capability on record is signed again (optional; without it `Reissue` and a repeat under an `ID` sign for a tenant `Insert` would refuse) | No |
 | `TenantRecordEraser`, `meter.TenantUsageEraser` | Erase a tenant's records and usage (optional) | No |
 | `meter.MatchingReleaser` | Releases the holds of capabilities a bulk revocation stopped (optional; `metertest` checks it through `Env.Revoke`) | No |
 | `meter.TenantReservationLister` | Lists the holds that make up a tenant's `ReservedAmount`, soonest to expire first (optional) | No |
@@ -2362,7 +2367,8 @@ with `exchange.ErrorOf(err)`: the RFC 6749 §5.2 `Error` (`Status`, `Code`,
 a fixed `Description`), and false for an error that is none of the
 exchange's, which the endpoint answers `server_error`, 500. An outage of a
 store or of the identity provider's keys is `temporarily_unavailable`, 503,
-with `Error.RetryAfter` for the `Retry-After` header.
+with `Error.RetryAfter` for the `Retry-After` header; it is zero, for no
+header, when the store lost a commit's answer (`limes.ErrOutcomeUnknown`).
 `exchange.ErrorCodes()` lists every code
 ([errors.md](errors.md#the-exchanges-codes)).
 

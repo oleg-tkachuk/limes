@@ -317,7 +317,7 @@ at an RFC 8693 token endpoint (`Handler`):
   6749 §4.1.2.1's code borrowed from the authorization endpoint, since RFC
   9449 names none, and a dependency's outage 503 and the same code, which
   that section defines for a server unable to handle the request for now.
-  Both carry `Retry-After`.
+  Both carry `Retry-After`, but for a commit whose answer was lost.
 - **Proof of possession (RFC 9449 §5).** A proof binds the capability to its
   key, through `dpop.Verifier.CheckTokenRequest`, recorded before the
   capability is issued; a subject token bound to a key is exchanged only with

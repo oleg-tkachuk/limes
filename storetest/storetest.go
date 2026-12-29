@@ -772,7 +772,8 @@ func checkListExpiryInstant(t *testing.T, f fixture) {
 
 // checkInsertTenants holds a store that knows its tenants to minting only
 // for a live one: an id it never created is ErrUnknownTenant, one in the
-// trash ErrTenantDeleted, and neither is recorded. It needs
+// trash ErrTenantDeleted, and neither is recorded; a limes.TenantChecker
+// answers alike without an Insert. It needs
 // Env.DeleteTenant.
 func checkInsertTenants(t *testing.T, f fixture) {
 	if f.DeleteTenant == nil {
@@ -796,6 +797,14 @@ func checkInsertTenants(t *testing.T, f fixture) {
 		expect.That(t, errors.Is(err, tc.want), "Insert for %s: err = %v, want %v", tc.name, err, tc.want)
 		_, err = f.Store.GetRecord(f.tenantCtx(tc.tenant), c.ID)
 		expect.That(t, errors.Is(err, limes.ErrNotFound), "GetRecord after an Insert for %s: err = %v, want ErrNotFound", tc.name, err)
+		if checker, ok := f.Store.(limes.TenantChecker); ok {
+			err = checker.CheckTenant(f.tenantCtx(tc.tenant), tc.tenant)
+			expect.That(t, errors.Is(err, tc.want), "CheckTenant for %s: err = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+	if checker, ok := f.Store.(limes.TenantChecker); ok {
+		err := checker.CheckTenant(f.Ctx, f.Tenant)
+		expect.That(t, err == nil, "CheckTenant for a live tenant: %v", err)
 	}
 }
 

@@ -107,7 +107,8 @@ type DelegateRequest struct {
 	// it: only Verifier.Verify and Authorize make one.
 	Parent VerifiedCapability
 	// ID is the id the child takes, as IssueRequest.ID: named, a repeat of
-	// the request returns the child on record and mints no other.
+	// the request returns the child on record and mints no other. It needs
+	// the same of the store.
 	ID uuid.UUID
 	// Subject is who the child authorises; its TenantID defaults to the
 	// parent's.
@@ -152,7 +153,10 @@ type IssueRequest struct {
 	// request whose ID is on record for the same grant returns that
 	// capability and its token, and issues nothing. Zero: a fresh id, and a
 	// repeat issues another capability. An id of another UUID version is
-	// refused, since a listing takes an id's order for its age.
+	// refused, since a listing takes an id's order for its age. It needs an
+	// IssuerConfig.Store that reads records back (a RecordReader, as every
+	// Store is): over any other a request naming an ID is ErrInvalidConfig,
+	// and records nothing.
 	ID      uuid.UUID
 	Subject Principal
 	// IssuedBy is the principal REQUESTING the capability — an operator for a
@@ -288,7 +292,7 @@ func (i *Issuer) Issue(ctx context.Context, req IssueRequest) (IssueResult, erro
 
 Issue mints a top-level capability. A tenant the store cannot mint for is its refusal — ErrUnknownTenant, ErrTenantDeleted — or ErrTenantGone for one whose usage was erased.
 
-Under a store that lost the answer to its commit it returns ErrOutcomeUnknown, and the capability may be on record with no token handed out. Sent again with the IssueRequest.ID it named, it returns the capability on record, signed again as Reissue signs it, or issues it if it never was; that is OnIssued and a log line for each. An ID on record for another grant — any claim, IssuedBy, Session or SubjectIssuer of another value, or another lifetime — is ErrAlreadyExists, and one whose capability has since expired or been revoked is ErrExpired or ErrRevoked.
+Under a store that lost the answer to its commit it returns ErrOutcomeUnknown, and the capability may be on record with no token handed out. Sent again with the IssueRequest.ID it named, it returns the capability on record, signed again as Reissue signs it, or issues it if it never was; that is OnIssued and a log line for each. An ID on record for another grant — any claim, IssuedBy, Session or SubjectIssuer of another value, or another lifetime — is ErrAlreadyExists, and one whose capability has since expired or been revoked is ErrExpired or ErrRevoked. A tenant that can no longer be minted for is refused a repeat as it is an issuance, over a store that is a TenantChecker.
 
 <sub>[issuer.go](../../issuer.go)</sub>
 <a id="limes.Issuer.Reissue"></a>
@@ -299,7 +303,7 @@ Under a store that lost the answer to its commit it returns ErrOutcomeUnknown, a
 func (i *Issuer) Reissue(ctx context.Context, id uuid.UUID) (IssueResult, error)
 ```
 
-Reissue signs the capability on record under id again, and records nothing: an exchange that issues one capability per subject token hands it out again without keeping its token (ExchangeStore). The claims are the record's, so under the same key the token is the one Issue returned. It refuses an id not on record (ErrNotFound), a capability expired (ErrExpired) or revoked (ErrRevoked), and an issuer whose store reads no record (a RecordReader, as every Store is) with ErrInvalidConfig. A revocation lookup that fails is ErrRevocationUnavailable.
+Reissue signs the capability on record under id again, and records nothing: an exchange that issues one capability per subject token hands it out again without keeping its token (ExchangeStore). The claims are the record's, so under the same key the token is the one Issue returned. It refuses an id not on record (ErrNotFound), a capability expired (ErrExpired) or revoked (ErrRevoked), and an issuer whose store reads no record (a RecordReader, as every Store is) with ErrInvalidConfig. A revocation lookup that fails is ErrRevocationUnavailable. Over a store that is a TenantChecker, a tenant that can no longer be minted for is refused as Issue refuses it: ErrUnknownTenant, ErrTenantDeleted or ErrTenantGone.
 
 <sub>[issuer.go](../../issuer.go)</sub>
 <a id="limes.IssuerConfig"></a>

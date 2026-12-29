@@ -70,6 +70,36 @@ that is `v0.133.0`, `pgstore/v0.44.0` and `pgstore/v0.45.0`.
 | `rc.2` | `v0.123.0` | `v0.1.71` | `v0.39.0` | `v0.8.0` | — | — |
 | `rc.1` | `v0.117.0` | `v0.1.65` | `v0.35.1` | `v0.6.2` | — | — |
 
+## v0.190.0
+
+- `Issuer.Reissue`, and an `Issue` or a `Delegate` repeated under its `ID`,
+  over a store that is a `TenantChecker`, as memstore's and pgstore's are,
+  refuse a tenant that can no longer be minted for, as a first `Issue` does:
+  `ErrUnknownTenant`, `ErrTenantDeleted` or `ErrTenantGone`. They signed the
+  capability on record for as long as that was live.
+- `Issue` and `Delegate` refuse a request naming an `ID`, as
+  `ErrInvalidConfig`, when `IssuerConfig.Store` is no `RecordReader`. They
+  issued it, and answered its repeat `ErrAlreadyExists`.
+- `RevocationCache` returns an `ErrNotFound` or an `ErrInvalidRequest` its
+  upstream answered past `LookupTimeout`. It took either for
+  `ErrStoreTimeout`, which a stale answer could stand in for.
+- `storetest` with `Env.DeleteTenant` holds a `Store` that is a
+  `TenantChecker` to answer what its `Insert` does. One that embeds
+  memstore's or pgstore's `Store` is one too: where it refuses tenants in an
+  `Insert` of its own, give it a `CheckTenant` that does so.
+
+## exchange/v0.30.0
+
+- The 503 `temporarily_unavailable` for a commit whose answer was lost
+  (`limes.ErrOutcomeUnknown`) carries no `Retry-After`, and `ErrorOf` a zero
+  `Error.RetryAfter`. It carried 5 seconds.
+
+## pgstore/v0.87.0
+
+- `Config.CheckTenant` also runs when an `Issuer` signs a capability on
+  record again (`Store.CheckTenant`), in a transaction that records nothing:
+  a callback of yours that writes must not.
+
 ## v0.189.0
 
 - `Verifier.ErrorResponse` answers an error that is no refusal by its code

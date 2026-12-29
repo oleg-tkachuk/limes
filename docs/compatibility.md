@@ -131,7 +131,7 @@ one breaks every implementation written against it. They are:
 - the store contracts: `limes.Store` and each interface it is made of
   (`IssuanceStore`, `RecordReader`, `RevocationStore`), `CapabilityLister`,
   `RevocationLookup`, `RevocationLineageLookup`, `BiscuitRevocationLookup`,
-  `BiscuitRevocationStore`, `BulkRevoker`, `TenantRecordEraser`,
+  `BiscuitRevocationStore`, `BulkRevoker`, `TenantRecordEraser`, `TenantChecker`,
   `RecordCensus`, `RecordLister`, `RecordListingReader`, `RecordReporter`
   and `ExchangeStore`;
 - the verifier's and the issuer's plug-ins: `KeyResolver`, `TokenForm`,

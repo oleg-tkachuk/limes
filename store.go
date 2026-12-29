@@ -64,6 +64,20 @@ type RecordReader interface {
 	GetRecord(ctx context.Context, id uuid.UUID) (Record, error)
 }
 
+// TenantChecker is an IssuanceStore that says, without recording anything,
+// whether a tenant may be minted for. Insert asks that of every new record;
+// an Issuer signing one already on record again — Reissue, and a repeat
+// naming an ID — inserts nothing, and asks it here. It is optional: over a
+// store without it, those sign for a tenant Insert would refuse, for as long
+// as the capability is live. storetest checks a Store that implements it.
+type TenantChecker interface {
+	// CheckTenant returns what Insert would for a record of tenant:
+	// ErrUnknownTenant or ErrTenantDeleted from a store that knows its
+	// tenants, ErrTenantErased for one whose usage was erased, and nil for
+	// one it mints for. It writes nothing.
+	CheckTenant(ctx context.Context, tenant uuid.UUID) error
+}
+
 // MaxDelegationDepth is the most ancestors a capability may have: how far
 // IsRevoked walks, and how deep Delegate mints.
 const MaxDelegationDepth = 64

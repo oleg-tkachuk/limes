@@ -298,7 +298,8 @@ func NewRevocationCache(cfg RevocationCacheConfig) (*RevocationCache, error) {
 // and end, which releases it and returns the lookup's error. An error of a
 // lookup the bound ended, the caller's own context still live, is
 // ErrStoreTimeout, its cause kept as text only: wrapped, the context's error
-// would read as the caller's own, and each waiter would ask again.
+// would read as the caller's own, and each waiter would ask again. An
+// answer that comes late (isUpstreamAnswer) is still the upstream's.
 func (c *RevocationCache) boundLookup(ctx context.Context) (bounded context.Context, end func(error) error) {
 	if c.lookupTimeout == 0 {
 		return ctx, func(err error) error { return err }
@@ -306,7 +307,7 @@ func (c *RevocationCache) boundLookup(ctx context.Context) (bounded context.Cont
 	bounded, cancel := context.WithTimeout(ctx, c.lookupTimeout)
 	return bounded, func(err error) error {
 		defer cancel()
-		if err == nil || ctx.Err() != nil || bounded.Err() == nil {
+		if err == nil || isUpstreamAnswer(err) || ctx.Err() != nil || bounded.Err() == nil {
 			return err
 		}
 		return errs.Errorf("%w: revocation lookup past %s: %v", ErrStoreTimeout, c.lookupTimeout, err)
@@ -339,8 +340,15 @@ func setMaxStale(c *ttlcache.Config, maxStale time.Duration) error {
 		return invalidConfig("limes: cache MaxStale %s is longer than %s", maxStale, MaxRevocationCacheStale)
 	}
 	c.MaxStale = maxStale
-	c.Answers = func(err error) bool { return errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidRequest) }
+	c.Answers = isUpstreamAnswer
 	return nil
+}
+
+// isUpstreamAnswer reports whether err is what an upstream answered about
+// the question rather than its failure to answer, so no stale answer stands
+// in for it.
+func isUpstreamAnswer(err error) bool {
+	return errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidRequest)
 }
 
 // withStaleLog is c logging every stale answer it serves, of kind, to

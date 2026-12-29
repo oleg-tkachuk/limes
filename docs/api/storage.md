@@ -6,7 +6,7 @@ The store contracts and the stores limes ships: in memory and PostgreSQL. Part o
 
 | Package | |
 |---|---|
-| [`github.com/oleg-tkachuk/limes`](#limes) | 45 declarations |
+| [`github.com/oleg-tkachuk/limes`](#limes) | 46 declarations |
 | [`github.com/oleg-tkachuk/limes/memstore`](#memstore) | 6 declarations |
 | [`github.com/oleg-tkachuk/limes/pgstore`](#pgstore) | 35 declarations |
 | [`github.com/oleg-tkachuk/limes/pgstore/migrate`](#migrate) | 6 declarations |
@@ -1079,6 +1079,23 @@ Store persists capability records and revocation entries. Consumers supply the i
 Records are append-mostly: capabilities aren't mutated after issuance except via Revoke. Revocations are checked by the verifier on every request; put a RevocationCache in front to keep the per-call cost flat.
 
 <sub>[store.go](../../store.go)</sub>
+<a id="limes.TenantChecker"></a>
+
+### limes.TenantChecker
+
+```go
+type TenantChecker interface {
+	// CheckTenant returns what Insert would for a record of tenant:
+	// ErrUnknownTenant or ErrTenantDeleted from a store that knows its
+	// tenants, ErrTenantErased for one whose usage was erased, and nil for
+	// one it mints for. It writes nothing.
+	CheckTenant(ctx context.Context, tenant uuid.UUID) error
+}
+```
+
+TenantChecker is an IssuanceStore that says, without recording anything, whether a tenant may be minted for. Insert asks that of every new record; an Issuer signing one already on record again — Reissue, and a repeat naming an ID — inserts nothing, and asks it here. It is optional: over a store without it, those sign for a tenant Insert would refuse, for as long as the capability is live. storetest checks a Store that implements it.
+
+<sub>[store.go](../../store.go)</sub>
 <a id="limes.TenantRecordEraser"></a>
 
 ### limes.TenantRecordEraser
@@ -1246,6 +1263,17 @@ func NewStore(cfg StoreConfig) (*Store, error)
 ```
 
 NewStore returns an empty record store.
+
+<sub>[memstore/memstore.go](../../memstore/memstore.go)</sub>
+<a id="memstore.Store.CheckTenant"></a>
+
+#### memstore.Store.CheckTenant
+
+```go
+func (s *Store) CheckTenant(_ context.Context, tenant uuid.UUID) error
+```
+
+CheckTenant implements limes.TenantChecker: a tenant whose usage EraseTenantUsage removed is limes.ErrTenantErased, as Insert answers it.
 
 <sub>[memstore/memstore.go](../../memstore/memstore.go)</sub>
 <a id="memstore.Store.ClaimExchange"></a>
@@ -1772,7 +1800,7 @@ Charge and Settle hand onCharged the charge's transaction, Bump hands onBumped t
 
 Every table keeps its rows' tenant, and the schema's row-level security binds every role — the tables' owner too — to the tenant a call is scoped to, short of a superuser or a role with BYPASSRLS: pass WithTenant(ctx, tenant) to a call for one tenant, WithAllTenants(ctx) to housekeeping (Purge, ReleaseExpired, PurgeOrphans, Ledger.PurgeCharges), and WithAllTenantsReadOnly(ctx) to a read across tenants, such as ListTenantBudgets: its policies admit reads only, and a call that writes under it is refused with limes.ErrScopeMismatch, as one is under a Scope of the consumer's that sets the same read-only setting. A call scoped to none sees no row and writes none. IsRevoked and IsBiscuitRevoked see every tenant whatever the scope: the verifier asks them before it knows the token's tenant, on every request, so each is one statement calling a function of the schema that runs as the tables' owner and scopes itself to every tenant, read only, for its own query — one round trip, no transaction. Only the roles migrate.Run grants (migrate.Options.RuntimeRoles) may execute the schema's functions. migrate.Run runs as the owner, scoped to every tenant for its run; serve as a role that owns nothing, which CheckSchema checks, so that no call can turn the policies off. Config.CheckTenant lets a consumer that keeps its own tenants refuse one it does not hold.
 
-A call whose request names its tenant — Insert, ListByPrincipal, RevokeMatching, ExchangedFor, ClaimExchange, Bump, Charge, Reserve, Settle, Release, Lease, SettleLease, ListTenantReservations, GetTenantBudget, SetTenantBudget, the erasers, and ReleaseMatching, Ledger.SumCharges, Census.ListRecords and Census.CountRecords for one tenant — under a scope that does not admit that tenant returns limes.ErrScopeMismatch rather than answer as if the tenant's rows were not there (Config.CheckScope). A call that names only an id cannot be checked so, and answers a row out of scope as not found.
+A call whose request names its tenant — Insert, CheckTenant, ListByPrincipal, RevokeMatching, ExchangedFor, ClaimExchange, Bump, Charge, Reserve, Settle, Release, Lease, SettleLease, ListTenantReservations, GetTenantBudget, SetTenantBudget, the erasers, and ReleaseMatching, Ledger.SumCharges, Census.ListRecords and Census.CountRecords for one tenant — under a scope that does not admit that tenant returns limes.ErrScopeMismatch rather than answer as if the tenant's rows were not there (Config.CheckScope). A call that names only an id cannot be checked so, and answers a row out of scope as not found.
 
 The schema notifies RevocationChannel on every statement that writes a revocation; a RevocationWatcher beside each verifier clears its revocation caches then, so a revocation reaches every replica at once rather than within the caches' TTL.
 
@@ -1973,7 +2001,7 @@ ScopedExchanges is s as the limes.ExchangeStore of an Exchanger behind a token e
 func ScopedIssuance(s *Store) limes.IssuanceStore
 ```
 
-ScopedIssuance is s as the limes.IssuanceStore of an Issuer that issues where no tenant is in scope — behind a token endpoint, whose requests name none: Insert runs scoped to the tenant of the capability it records, as WithTenant scopes it, so row-level security admits the record whatever the caller's context says. IsRevoked sees every tenant already, and GetRecord reads every tenant's, read-only, for Issuer.Reissue. It scopes through the context, so a Config.Scope of the consumer's that does not read WithTenant gains nothing from it.
+ScopedIssuance is s as the limes.IssuanceStore of an Issuer that issues where no tenant is in scope — behind a token endpoint, whose requests name none: Insert runs scoped to the tenant of the capability it records, as WithTenant scopes it, so row-level security admits the record whatever the caller's context says, and so does CheckTenant. IsRevoked sees every tenant already, and GetRecord reads every tenant's, read-only, for Issuer.Reissue. It scopes through the context, so a Config.Scope of the consumer's that does not read WithTenant gains nothing from it.
 
 <sub>[pgstore/issuance.go](../../pgstore/issuance.go)</sub>
 <a id="pgstore.TxFrom"></a>
@@ -2139,13 +2167,14 @@ type Config struct {
 	// tenant.
 	Scope func(ctx context.Context, tx pgx.Tx) error
 	// CheckTenant, when set, runs in Insert's transaction before the record
-	// is written, for a consumer that keeps its own tenants: it returns
+	// is written, and in Store.CheckTenant's, which an Issuer asks before it
+	// signs a capability on record again and which must write nothing, for a consumer that keeps its own tenants: it returns
 	// limes.ErrUnknownTenant for a tenant it does not hold and
-	// limes.ErrTenantDeleted for one in the trash, which Insert returns
+	// limes.ErrTenantDeleted for one in the trash, which both return
 	// as they are. Nil: every tenant is one the store can mint for.
 	CheckTenant func(ctx context.Context, tx pgx.Tx, tenant uuid.UUID) error
 	// CheckScope runs after Scope in the transaction of every call whose
-	// request names its tenant — Insert, ListByPrincipal, RevokeMatching,
+	// request names its tenant — Insert, CheckTenant, ListByPrincipal, RevokeMatching,
 	// ExchangedFor, ClaimExchange, Bump, Charge, Reserve, Settle, Release,
 	// Lease, SettleLease, ListTenantReservations, GetTenantBudget,
 	// SetTenantBudget, EraseTenant, EraseTenantRecords, EraseTenantUsage, and
@@ -2487,7 +2516,7 @@ type Store struct {
 }
 ```
 
-Store implements limes.Store, limes.BiscuitRevocationStore, limes.RevocationLineageLookup, limes.BulkRevoker, limes.ExchangeStore and limes.TenantRecordEraser: capability records, their revocation entries, the revoked Biscuit copies and the token exchanges.
+Store implements limes.Store, limes.BiscuitRevocationStore, limes.RevocationLineageLookup, limes.BulkRevoker, limes.ExchangeStore, limes.TenantChecker and limes.TenantRecordEraser: capability records, their revocation entries, the revoked Biscuit copies and the token exchanges.
 
 <sub>[pgstore/store.go](../../pgstore/store.go)</sub>
 <a id="pgstore.NewStore"></a>
@@ -2499,6 +2528,17 @@ func NewStore(cfg Config) (*Store, error)
 ```
 
 NewStore returns a store over cfg.DB, whose schema migrate.Run created.
+
+<sub>[pgstore/store.go](../../pgstore/store.go)</sub>
+<a id="pgstore.Store.CheckTenant"></a>
+
+#### pgstore.Store.CheckTenant
+
+```go
+func (s *Store) CheckTenant(ctx context.Context, tenant uuid.UUID) error
+```
+
+CheckTenant implements limes.TenantChecker: it refuses the tenant Insert would, an erased one with limes.ErrTenantErased and any other with Config.CheckTenant's answer, and records nothing.
 
 <sub>[pgstore/store.go](../../pgstore/store.go)</sub>
 <a id="pgstore.Store.ClaimExchange"></a>

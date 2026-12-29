@@ -411,6 +411,41 @@ func TestRevocationCacheLookupTimeout(t *testing.T) {
 	})
 }
 
+// lateUpstream answers err once its lookup's context has ended, when err is
+// set, and live at once otherwise.
+type lateUpstream struct{ err error }
+
+func (u *lateUpstream) IsRevoked(ctx context.Context, _ uuid.UUID) (bool, error) {
+	if u.err == nil {
+		return false, nil
+	}
+	<-ctx.Done()
+	return false, u.err
+}
+
+// An answer that arrives as LookupTimeout passes is still the upstream's:
+// no stale "not revoked" stands in for it, as none does for one in time.
+func TestRevocationCacheKeepsALateAnswer(t *testing.T) {
+	for _, answer := range []error{ErrNotFound, ErrInvalidRequest} {
+		synctest.Test(t, func(t *testing.T) {
+			up := &lateUpstream{}
+			c := newRevocationCache(t, RevocationCacheConfig{
+				Capabilities: up, TTL: cacheTTL, MaxStale: cacheMaxStale, LookupTimeout: time.Millisecond,
+				Logger: slog.New(slog.DiscardHandler),
+			})
+			id := uuid.New()
+			if revoked, err := c.IsRevoked(t.Context(), id); err != nil || revoked {
+				t.Fatalf("IsRevoked = %v, %v; want live", revoked, err)
+			}
+			time.Sleep(cacheTTL)
+			up.err = answer
+			if _, err := c.IsRevoked(t.Context(), id); !errors.Is(err, answer) || errors.Is(err, ErrStoreTimeout) {
+				t.Errorf("a late %v: err = %v, want it as answered", answer, err)
+			}
+		})
+	}
+}
+
 func TestRevocationCacheRefusesANegativeLookupTimeout(t *testing.T) {
 	_, err := NewRevocationCache(RevocationCacheConfig{Capabilities: &flakyUpstream{}, LookupTimeout: -1})
 	if !errors.Is(err, ErrInvalidConfig) {

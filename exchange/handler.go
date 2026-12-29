@@ -202,7 +202,8 @@ type Error struct {
 	// RetryAfter is how long the client ought to wait before it asks again,
 	// sent as the Retry-After header (RFC 9110 §10.2.3): with a 503, and
 	// with the 429 of a client past its share of the replay cache. Zero:
-	// no header.
+	// no header, as for a store that lost the answer to a commit
+	// (limes.ErrOutcomeUnknown), whose write may have been applied.
 	RetryAfter time.Duration `json:"-"`
 }
 
@@ -227,14 +228,15 @@ func serverErrorOf(err error) error {
 // answered with, and false for an error that is none of the exchange's —
 // which the endpoint answers as server_error, 500. An ErrServerError
 // with a dependency's failure in its chain (limes.CategoryUnavailable) is
-// answered as ErrTemporarilyUnavailable. A use_dpop_nonce answer
+// answered as ErrTemporarilyUnavailable, with no RetryAfter when the outage
+// is limes.ErrOutcomeUnknown, as limes.ErrorResponse has none. A use_dpop_nonce answer
 // carries a fresh nonce in the DPoP-Nonce header (RFC 9449 §8).
 func ErrorOf(err error) (Error, bool) {
 	err = serverErrorOf(err)
 	for _, rule := range refusals {
 		if errors.Is(err, rule.err) {
 			answer := Error{Status: rule.status, Code: rule.code, Description: rule.description}
-			if rule.code == codeTemporarilyUnavailable {
+			if rule.code == codeTemporarilyUnavailable && !errors.Is(err, limes.ErrOutcomeUnknown) {
 				answer.RetryAfter = retryAfter
 			}
 			return answer, true

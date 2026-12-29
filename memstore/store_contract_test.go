@@ -81,8 +81,15 @@ func (s *tenantStore) trash(id uuid.UUID) error {
 }
 
 func (s *tenantStore) Insert(ctx context.Context, req limes.InsertRequest) error {
+	if err := s.CheckTenant(ctx, req.Capability.Subject.TenantID); err != nil {
+		return err
+	}
+	return s.Store.Insert(ctx, req)
+}
+
+func (s *tenantStore) CheckTenant(ctx context.Context, tenant uuid.UUID) error {
 	s.mu.Lock()
-	state := s.tenants[req.Capability.Subject.TenantID]
+	state := s.tenants[tenant]
 	s.mu.Unlock()
 	switch state {
 	case tenantTrashed:
@@ -91,5 +98,5 @@ func (s *tenantStore) Insert(ctx context.Context, req limes.InsertRequest) error
 		return limes.ErrUnknownTenant
 	case tenantLive:
 	}
-	return s.Store.Insert(ctx, req)
+	return s.Store.CheckTenant(ctx, tenant)
 }

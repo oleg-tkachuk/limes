@@ -434,6 +434,19 @@ func TestHandlerAnswersAnOutageToRetry(t *testing.T) {
 	}
 }
 
+// A commit whose answer was lost is answered 503 with no Retry-After, as
+// limes.ErrorResponse answers it: what it wrote may stand.
+func TestHandlerAnswersAnUnknownOutcomeWithoutARetryAfter(t *testing.T) {
+	f := newFixture(t, fixtureConfig{})
+	f.ex.cfg.Policy = func(context.Context, Grant) (Decision, error) {
+		return Decision{}, fmt.Errorf("policy: %w: %w", limes.ErrOutcomeUnknown, limes.ErrStoreUnavailable)
+	}
+	w := post(t, newHandler(t, f), exchangeForm(f.idp.sign(t, typeAccessToken, accessClaims())), nil)
+	if _, sent := w.Header()[headerRetryAfter]; sent || w.Code != http.StatusServiceUnavailable {
+		t.Errorf("status %d, Retry-After %q; want 503 and none: %s", w.Code, w.Header().Get(headerRetryAfter), w.Body)
+	}
+}
+
 // A client past its share of the replay cache is told when to come back.
 func TestHandlerAnswersAFullShareWithARetryAfter(t *testing.T) {
 	h := newHandler(t, newFixture(t, fixtureConfig{}))

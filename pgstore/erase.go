@@ -327,6 +327,7 @@ func lockAll(ctx context.Context, tx pgx.Tx, sql string, req limes.EraseTenantRe
 
 var (
 	_ limes.TenantRecordEraser = (*Store)(nil)
+	_ limes.TenantChecker      = (*Store)(nil)
 	_ meter.TenantUsageEraser  = (*UsageStore)(nil)
 )
 

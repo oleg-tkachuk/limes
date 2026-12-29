@@ -7,6 +7,7 @@ import (
 	"uuid"
 
 	"github.com/oleg-tkachuk/limes"
+	"github.com/oleg-tkachuk/limes/meter"
 )
 
 // A capability issued where no tenant is in scope is refused by the store
@@ -91,5 +92,73 @@ func TestScopedIssuanceRepeatsALostIssue(t *testing.T) {
 	other.Subject.TenantID, other.OnBehalfOf = uuid.New(), nil
 	if _, err := issuer.Issue(t.Context(), other); !errors.Is(err, limes.ErrAlreadyExists) {
 		t.Errorf("the same ID for another tenant: err = %v, want ErrAlreadyExists", err)
+	}
+}
+
+// Behind a token endpoint, a capability on record is not signed again once
+// Config.CheckTenant refuses its tenant or its usage was erased, though it
+// is still live.
+func TestScopedIssuanceSignsNothingAgainForAClosedTenant(t *testing.T) {
+	fresh(t)
+	store, err := NewStore(Config{DB: app, CheckTenant: checkTenant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage, err := NewUsageStore(Config{DB: app})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := limes.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := limes.NewSigner(limes.SignerConfig{KeyID: key.KeyID, Key: key.Private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := limes.NewIssuer(limes.IssuerConfig{Signer: signer, Store: ScopedIssuance(store), IssuerName: "issuer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		close func(tenant uuid.UUID) error
+		want  error
+	}{
+		"deleted": {func(tenant uuid.UUID) error {
+			_, err := owner.Exec(t.Context(), sqlDeleteTenant, tenant)
+			return err
+		}, limes.ErrTenantDeleted},
+		"erased": {func(tenant uuid.UUID) error {
+			_, err := usage.EraseTenantUsage(WithTenant(t.Context(), tenant), meter.EraseTenantUsageRequest{TenantID: tenant})
+			return err
+		}, limes.ErrTenantGone},
+	} {
+		tenant := newTenant(t)
+		req := limes.IssueRequest{
+			ID: uuid.NewV7(), ClientID: "client", IssuedBy: limes.Principal{Subject: "operator"},
+			Subject:  limes.Principal{Type: limes.PrincipalTypeUser, TenantID: tenant, Subject: "user"},
+			Audience: []string{"api"}, TTL: rlsTTL,
+			Caveats: limes.Caveats{Ops: []limes.Op{limes.OpGet}, Requests: limes.RequestCeiling{Max: 1}},
+		}
+		calls := map[string]func() (limes.IssueResult, error){
+			"Issue":   func() (limes.IssueResult, error) { return issuer.Issue(t.Context(), req) },
+			"Reissue": func() (limes.IssueResult, error) { return issuer.Reissue(t.Context(), req.ID) },
+		}
+		if _, err := calls["Issue"](); err != nil {
+			t.Fatal(err)
+		}
+		for call, again := range calls {
+			if _, err := again(); err != nil {
+				t.Errorf("%s again for a live tenant: %v", call, err)
+			}
+		}
+		if err := tc.close(tenant); err != nil {
+			t.Fatal(err)
+		}
+		for call, again := range calls {
+			if res, err := again(); !errors.Is(err, tc.want) || res.Token != "" {
+				t.Errorf("%s again for a tenant %s: err = %v, want %v and no token", call, name, err, tc.want)
+			}
+		}
 	}
 }
