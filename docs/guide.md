@@ -1788,6 +1788,14 @@ call's first statements and a meter call's `COMMIT` with its last: a
 that embeds a pool among them — pays a round trip each for `BEGIN` and
 `COMMIT`. The store logs which it took when it is built.
 
+By default pgx closes a connection whose call its context cuts off, and the
+first call on a new one costs several times a later one: it connects,
+authenticates and prepares its statements. Under a deadline close to the
+wait for a connection, calls cut off close connections faster than new ones
+warm up, and throughput collapses and stays down while the load lasts. Size
+the pool so that calls wait well under their deadline, and bound how many
+calls wait at once, refusing the rest early.
+
 A role that does not own the tables sees only the rows of the tenant a call
 is scoped to, and none when it is scoped to no tenant; the revocation
 checks see every tenant, since the verifier asks before it knows the
