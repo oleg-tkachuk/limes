@@ -47,3 +47,49 @@ func TestScopedIssuanceRecordsInTheCapabilitysTenant(t *testing.T) {
 		}
 	}
 }
+
+// An issuance whose COMMIT's answer was lost, sent again under its ID, is
+// answered from the record, as this store reads it back, by the issuer
+// behind a token endpoint; the same ID for another tenant is refused.
+func TestScopedIssuanceRepeatsALostIssue(t *testing.T) {
+	fresh(t)
+	c := &cutter{}
+	store, err := NewStore(Config{DB: cutPool(t, c)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := limes.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := limes.NewSigner(limes.SignerConfig{KeyID: key.KeyID, Key: key.Private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := limes.NewIssuer(limes.IssuerConfig{Signer: signer, Store: ScopedIssuance(store), IssuerName: "issuer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenant := uuid.New()
+	req := limes.IssueRequest{
+		ID: uuid.NewV7(), ClientID: "client", Session: "session", SubjectIssuer: "https://idp.example",
+		IssuedBy:   limes.Principal{Subject: "operator"},
+		Subject:    limes.Principal{Type: limes.PrincipalTypeAgent, TenantID: tenant, Subject: "agent", Agent: &limes.AgentPrincipal{RunID: uuid.New()}},
+		OnBehalfOf: &limes.Principal{Type: limes.PrincipalTypeUser, TenantID: tenant, Subject: "user"},
+		Audience:   []string{"api"}, TTL: rlsTTL,
+		Caveats: limes.Caveats{Ops: []limes.Op{limes.OpGet}, Requests: limes.RequestCeiling{Max: 1}},
+	}
+	c.armed.Store(true)
+	if _, err := issuer.Issue(t.Context(), req); c.cut.Load() == 0 || !errors.Is(err, limes.ErrOutcomeUnknown) {
+		t.Fatalf("Issue with its COMMIT's answer lost: %d cut, err = %v; want ErrOutcomeUnknown", c.cut.Load(), err)
+	}
+	again, err := issuer.Issue(t.Context(), req)
+	if err != nil || again.Capability.ID != req.ID || again.Token == "" {
+		t.Fatalf("Issue sent again = %+v, %v; want the capability on record", again.Capability, err)
+	}
+	other := req
+	other.Subject.TenantID, other.OnBehalfOf = uuid.New(), nil
+	if _, err := issuer.Issue(t.Context(), other); !errors.Is(err, limes.ErrAlreadyExists) {
+		t.Errorf("the same ID for another tenant: err = %v, want ErrAlreadyExists", err)
+	}
+}

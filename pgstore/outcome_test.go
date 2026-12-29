@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/meter"
 )
 
@@ -201,5 +203,49 @@ func TestALostCommitIsAnOutcomeUnknown(t *testing.T) {
 		if !tc.recorded() {
 			t.Errorf("%s sent again moved something twice", name)
 		}
+	}
+}
+
+// A record write whose COMMIT committed and whose answer was lost is
+// limes.ErrOutcomeUnknown, answered 503, as a metered call's is: the
+// capability may be on record, or revoked. A repeat of the revoke finds the
+// first one's entry.
+func TestALostRecordCommitIsAnOutcomeUnknown(t *testing.T) {
+	f := newTenantFixture(t)
+	ctx := WithTenant(t.Context(), f.mine)
+	c := &cutter{}
+	cut, err := NewStore(Config{DB: cutPool(t, c), Now: f.clock.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := f.child
+	fresh.ID = uuid.NewV7()
+	revoke := limes.RevokeRequest{CapabilityID: fresh.ID}
+	for _, tc := range []struct {
+		name string
+		call func() error
+	}{
+		{"Insert", func() error {
+			return cut.Insert(ctx, limes.InsertRequest{Capability: fresh, IssuedBy: f.child.Subject})
+		}},
+		{"Revoke", func() error {
+			_, err := cut.Revoke(ctx, revoke)
+			return err
+		}},
+	} {
+		c.armed.Store(true)
+		err := tc.call()
+		if c.cut.Swap(0) == 0 {
+			t.Fatalf("%s: no connection cut; err = %v", tc.name, err)
+		}
+		if !errors.Is(err, limes.ErrOutcomeUnknown) || errors.Is(err, limes.ErrStoreUnavailable) {
+			t.Errorf("%s with its COMMIT's answer lost: err = %v, want ErrOutcomeUnknown", tc.name, err)
+		}
+		if p := limes.ProblemFor(err); p.Status != http.StatusServiceUnavailable || p.Code != limes.CodeOutcomeUnknown {
+			t.Errorf("%s with its COMMIT's answer lost: problem %+v, want 503 %s", tc.name, p, limes.CodeOutcomeUnknown)
+		}
+	}
+	if res, err := cut.Revoke(ctx, revoke); err != nil || !res.AlreadyRevoked {
+		t.Errorf("the revoke sent again: %+v, %v; want AlreadyRevoked", res, err)
 	}
 }

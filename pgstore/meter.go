@@ -52,7 +52,6 @@ func NewUsageStore(cfg Config) (*UsageStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.outcomes = true
 	return &UsageStore{c}, nil
 }
 

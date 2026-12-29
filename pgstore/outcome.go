@@ -7,8 +7,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/internal/errs"
-	"github.com/oleg-tkachuk/limes/meter"
 )
 
 // commitUnanswered reports whether err, from the batch that carried a
@@ -62,13 +62,13 @@ func endedSession(pgErr *pgconn.PgError) bool {
 	return severity == severityFatal || severity == severityPanic
 }
 
-// outcomeOf is err as meter.ErrOutcomeUnknown, wrapping it, when it left the
+// outcomeOf is err as limes.ErrOutcomeUnknown, wrapping it, when it left the
 // call's commit unanswered (commitUnanswered), and err as it is otherwise.
 func outcomeOf(err error) error {
 	if !commitUnanswered(err) {
 		return err
 	}
-	return errs.Errorf("%w: %w", meter.ErrOutcomeUnknown, err)
+	return errs.Errorf("%w: %w", limes.ErrOutcomeUnknown, err)
 }
 
 // commitOutcome is outcomeOf for err, the error of the batch that carried

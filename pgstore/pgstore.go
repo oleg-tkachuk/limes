@@ -460,10 +460,6 @@ type conn struct {
 	// aggregate before the wait is logged at WARN
 	// (defaultTenantWaitWarnAfter).
 	tenantWaitWarnAfter time.Duration
-	// outcomes reports a write whose COMMIT went unanswered as
-	// meter.ErrOutcomeUnknown (outcomeOf): the usage store's, whose keyed
-	// calls a caller sends again on it.
-	outcomes bool
 	// expiryByDB measures holds' and leases' expiry by the database's clock:
 	// Config.Now was nil.
 	expiryByDB bool
@@ -580,11 +576,11 @@ func (c conn) inReadTx(ctx context.Context, fn func(pgx.Tx) error) error {
 }
 
 // runTx is inReadTx for a call that writes when writes, whose COMMIT's
-// answer, lost, is meter.ErrOutcomeUnknown on a store that reports
-// outcomes, and whose database's failure is limes's (storeFailure).
+// answer, lost, is limes.ErrOutcomeUnknown (outcomeOf), and whose database's
+// failure is limes's (storeFailure).
 func (c conn) runTx(ctx context.Context, writes bool, fn func(pgx.Tx) error) error {
 	commitErr := func(err error) error { return err }
-	if writes && c.outcomes {
+	if writes {
 		commitErr = outcomeOf
 	}
 	var deferred *deferTx

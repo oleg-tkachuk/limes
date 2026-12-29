@@ -45,7 +45,7 @@ func reportFailure(ctx context.Context, log *slog.Logger, err error, writes bool
 // whether it added a code. writes says the call wrote.
 //
 // It leaves alone an error that has a code of limes's already —
-// meter.ErrOutcomeUnknown, a refusal — and one the caller's context
+// limes.ErrOutcomeUnknown, a refusal — and one the caller's context
 // explains, its deadline or its cancelling being the caller's own. In a call
 // that wrote it classifies only what says the writes did not land: the
 // database's own answer (PgError), or pgx sending nothing; a connection lost
