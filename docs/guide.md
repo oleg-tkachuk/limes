@@ -85,8 +85,8 @@ over TLS, then `Host` and the path), and the client address is
 `RemoteAddr`'s. No `X-Forwarded-*` header is read, since any client can send
 one. Behind a proxy that rewrites them, set `Config.RequestURL` and
 `Config.ClientAddr` from what the proxy is trusted to say. An error `Check`
-returns is answered as `ErrorResponse` answers it, so an error that is no
-limes refusal gets a 500. Keep routes no capability could allow out of the
+returns is answered as `ErrorResponse` answers it, so a store's outage gets
+its 503 and an error that is not limes's a 500. Keep routes no capability could allow out of the
 middleware.
 
 Verification is local: the signature is checked against the resolved key,
@@ -140,7 +140,9 @@ verifier, err := limes.NewVerifier(limes.VerifierConfig{
   revalidates by ETag. The intervals must nest: `MinRefreshInterval` ≤
   `RefreshInterval` ≤ `MaxStale`.
 - **New kid.** Fetched on first sight, at most once per
-  `MinRefreshInterval`.
+  `MinRefreshInterval`, counted from the end of the last fetch: callers
+  that waited for a fetch that failed are answered by its failure, not each
+  by a fetch of its own.
 - **Slow endpoint.** A known key past freshness but within `MaxStale` (1h)
   is served at once and refreshed behind it. A fetch runs apart from the
   caller, bounded by `jwks.DefaultFetchTimeout`.
@@ -446,6 +448,10 @@ limes never resolves a Redis client:
 // go get github.com/oleg-tkachuk/limes/redisreplay
 replay, err := redisreplay.New(redisreplay.Config{Client: rdb}) // any redis.UniversalClient
 ```
+
+A go-redis client sends a script again when its reply is lost; the cache
+knows its own retry, so a valid proof is not refused as replayed by it. A
+Redis out of reach is `limes.ErrStoreUnavailable`, answered 503.
 
 Run Redis with `maxmemory-policy noeviction`. Where a failover replaying
 a proof once matters, keep `Window` short or require server nonces. The key
@@ -921,6 +927,27 @@ if errors.Is(err, meter.ErrOutcomeUnknown) {
 An unkeyed call sent again may count twice; one not sent again may never
 count. memstore commits in memory and never returns `ErrOutcomeUnknown`.
 
+A capability's record has the same gap. `meter.ErrOutcomeUnknown` is
+`limes.ErrOutcomeUnknown`, which `Issue`, `Delegate` and `Revoke` return
+over a store that lost the answer to their commit:
+
+- **`Issue` and `Delegate`** are safe to send again when the request names
+  its `ID`. A repeat returns the capability on record and its token, and
+  issues nothing. The same `ID` for another grant is `ErrAlreadyExists`; a
+  capability expired or revoked since is `ErrExpired` or `ErrRevoked`.
+  Without an `ID`, a repeat issues another capability, and one the first
+  try recorded stays on record until it expires, its token never handed out.
+- **`Revoke`**, `RevokeMatching` and `RevokeBiscuit` are always safe to send
+  again: a repeat finds the first one's entries.
+
+```go
+req.ID = uuid.NewV7() // kept with the work it is for, before the first try
+granted, err := issuer.Issue(ctx, req)
+if errors.Is(err, limes.ErrOutcomeUnknown) {
+    granted, err = issuer.Issue(ctx, req) // one on record comes back as it is
+}
+```
+
 ## Lease a sub-agent its budget
 
 Every charge locks the counters of the whole chain and the tenant's
@@ -1310,6 +1337,11 @@ and logged at WARN. A revocation the store holds then goes unseen for up
 to `MaxStale`. `ErrNotFound`, an answer, is never covered, nor a caller
 whose context ended, and a revocation the cache already learned is never
 undone by a stale answer ([`RevocationCacheConfig.MaxStale`](api/revocation.md#limes.RevocationCacheConfig)).
+
+A store that hangs has not failed yet, and each request waits on it for as
+long as its own deadline allows. `LookupTimeout` ends a lookup sooner, as
+`ErrStoreTimeout`: every caller waiting on it is answered at once, by a stale
+answer where `MaxStale` has one. Set it well below a request's deadline.
 
 Point the store a `RevocationCache` reads, and the watcher's connection, at
 the primary. A standby applies a revocation after the primary commits and
@@ -2176,6 +2208,11 @@ if err := keys.Refresh(ctx); err != nil {
 }
 ```
 
+An `Exchanger` verifying an identity provider's tokens through
+`jwtverify.NewRemoteKeys` does the same with its provider's keys:
+`KeySource.Block(kid)`, `Unblock` and `Refresh(ctx)`. Its intervals are
+`jwtverify.RemoteKeysConfig`'s, with `jwks.Remote`'s defaults.
+
 ### Signing keys
 
 `LoadKey(path)` loads an Ed25519 key, PKCS#8 PEM only; an unreadable path,
@@ -2323,7 +2360,9 @@ in this mode over your own store, roles and row-level security.
 An `Exchanger` called in process answers a refusal as the endpoint does
 with `exchange.ErrorOf(err)`: the RFC 6749 §5.2 `Error` (`Status`, `Code`,
 a fixed `Description`), and false for an error that is none of the
-exchange's, which the endpoint answers `server_error`, 500.
+exchange's, which the endpoint answers `server_error`, 500. An outage of a
+store or of the identity provider's keys is `temporarily_unavailable`, 503,
+with `Error.RetryAfter` for the `Retry-After` header.
 `exchange.ErrorCodes()` lists every code
 ([errors.md](errors.md#the-exchanges-codes)).
 
@@ -2347,7 +2386,9 @@ which can name kids or stores, stays in your log), the error's stable
 `code`, and for a refusal its `Reason` (`budget_exceeded`, `revoked`, …) as
 the `reason` member and the end of its type URI. An error it does not
 recognise — `ErrInvalidRequest` other than `ErrMalformedAuthorization`, a
-store's failure — is answered 500.
+replay cache of yours that failed — is answered 500. A dependency's outage
+is answered 503 or 504 by its code (`store_unavailable`, `store_timeout`),
+with a `Retry-After` header (`ErrorResponse.RetryAfter`).
 
 - `ReasonOf(err)` gives the same `Reason` for your own wire format, and
   `Reason.Permanent()` whether the same request with the same capability

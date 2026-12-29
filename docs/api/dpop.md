@@ -807,6 +807,10 @@ Each holder has one sorted set, KeyPrefix followed by the holder, whose members 
 
 Ids are remembered per holder, not across holders, as dpop.ReplayCache allows. That loses nothing: a resource request's proof names the access token it was made for (its \`ath\`), and dpop.Verifier.Check refuses it with any other token before the cache is asked, so a captured proof cannot reach the cache under another holder. A token request's proof names no token, so one captured and replayed by another client is accepted here, where dpop.MemoryReplayCache would refuse it; the token issued for it is bound to the proof's key, which that client cannot prove it holds.
 
+#### Retries
+
+A client that loses Redis's reply, to a dropped connection or a timeout, sends the script again, as go-redis does by default (Options.MaxRetries). Each call sends an id of its own, kept beside the proof's for as long, so the second run knows the proof id for the one it recorded itself and answers new again, not a replay. A proof sent twice is two calls, and the second is a replay.
+
 #### Clocks
 
 What is live is decided by Config.Now, the verifier's clock, which every call sends to the script. Redis's own clock only runs the key's TTL, a duration that collects a holder gone quiet; a server clock that runs fast or slow by a constant offset cannot drop a live id. Redis stores that TTL as an instant on its own clock, though, so a step of the server's clock forward expires the key, and its live ids, early: keep the Redis servers on NTP, which slews rather than steps, as the verifiers.
@@ -815,7 +819,7 @@ The verifiers' clocks must agree to within dpop.ReplayClockSkew. An id is kept u
 
 #### Memory
 
-EntriesPerHolder bounds each holder, and so its rate: an id is kept until its dpop.ReplayEntry.ExpiresAt, at least the window plus dpop.ReplayClockSkew past its check however early the proof is dated, so one holder passes at most EntriesPerHolder proofs over the window plus dpop.ReplayClockSkew — with the defaults 1,000 per 65 s, about 15 a second. Past the bound Seen returns dpop.ErrReplayQuota and logs the holder at WARN. Nothing bounds the holders. Bound the whole cache with Redis's maxmemory and the noeviction policy: past it a write fails, Seen returns the error and the proof is refused. An eviction policy would forget live ids, and a forgotten id can be replayed.
+EntriesPerHolder bounds each holder, and so its rate: an id is kept until its dpop.ReplayEntry.ExpiresAt, at least the window plus dpop.ReplayClockSkew past its check however early the proof is dated, so one holder passes at most EntriesPerHolder proofs over the window plus dpop.ReplayClockSkew — with the defaults 1,000 per 65 s, about 15 a second. Each id is kept with its call's, 27 bytes more, which the bound does not count. Past the bound Seen returns dpop.ErrReplayQuota and logs the holder at WARN. Nothing bounds the holders. Bound the whole cache with Redis's maxmemory and the noeviction policy: past it a write fails, Seen returns the error and the proof is refused. An eviction policy would forget live ids, and a forgotten id can be replayed.
 
 #### Failover
 
@@ -853,7 +857,7 @@ Cache is a dpop.ReplayCache over Redis. It is safe for concurrent use.
 func New(cfg Config) (*Cache, error)
 ```
 
-New builds a Cache, refusing a Config with no Client or a negative share.
+New builds a Cache, refusing a Config with no Client, a nil pointer in one among them, or a negative share.
 
 <sub>[redisreplay/redisreplay.go](../../redisreplay/redisreplay.go)</sub>
 <a id="redisreplay.Cache.Seen"></a>
@@ -864,7 +868,7 @@ New builds a Cache, refusing a Config with no Client or a negative share.
 func (c *Cache) Seen(ctx context.Context, e dpop.ReplayEntry) (bool, error)
 ```
 
-Seen implements dpop.ReplayCache. A holder past its share is refused with dpop.ErrReplayQuota, and logged at WARN, rather than accepted unrecorded; a Redis that cannot answer returns the error, and dpop.Verifier.Verify fails with it: an outage, not a refused proof.
+Seen implements dpop.ReplayCache. A holder past its share is refused with dpop.ErrReplayQuota, and logged at WARN, rather than accepted unrecorded; a Redis that cannot answer now — out of reach, too slow, loading, failing over, out of memory — is limes.ErrStoreUnavailable wrapping the client's error, and dpop.Verifier.Verify fails with it: an outage, not a refused proof. An error of the caller's own context, and one that no retry passes, such as a command the user may not run, is returned under no limes sentinel.
 
 <sub>[redisreplay/redisreplay.go](../../redisreplay/redisreplay.go)</sub>
 <a id="redisreplay.Config"></a>

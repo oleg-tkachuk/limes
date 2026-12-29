@@ -264,7 +264,7 @@ Concurrent misses for the same question share one upstream call.
 func NewRevocationCache(cfg RevocationCacheConfig) (*RevocationCache, error)
 ```
 
-NewRevocationCache wires a cache over cfg's upstreams. It refuses, as ErrInvalidConfig, a nil Capabilities, a Biscuits holding a nil value, a negative TTL or MaxEntries, and a SyncedTTL or MaxStale out of its range; under RequireLineage, a Capabilities that is no RevocationLineageLookup is ErrNoRevocationLineage. A deployment that wants no cache passes its store to the verifier directly.
+NewRevocationCache wires a cache over cfg's upstreams. It refuses, as ErrInvalidConfig, a nil Capabilities, a Biscuits holding a nil value, a negative TTL, MaxEntries or LookupTimeout, and a SyncedTTL or MaxStale out of its range; under RequireLineage, a Capabilities that is no RevocationLineageLookup is ErrNoRevocationLineage. A deployment that wants no cache passes its store to the verifier directly.
 
 <sub>[cache.go](../../cache.go)</sub>
 <a id="limes.RevocationCache.Clear"></a>
@@ -428,6 +428,14 @@ type RevocationCacheConfig struct {
 	// as before. Negative, or longer than MaxRevocationCacheStale, is
 	// refused.
 	MaxStale time.Duration
+	// LookupTimeout bounds each lookup the cache asks an upstream. One past
+	// it is ended through its context and is the upstream's failure,
+	// ErrStoreTimeout: every caller waiting on it is answered at once, by a
+	// stale answer under MaxStale, rather than each asking again for as long
+	// as its own request lasts. Set it well below a request's deadline, or a
+	// store that hangs, rather than fails, is never covered by MaxStale.
+	// Zero: no bound but the caller's context. Negative is refused.
+	LookupTimeout time.Duration
 	// Logger logs every stale answer served, at WARN. Nil: slog.Default().
 	Logger *slog.Logger
 	// Now is the clock. Nil: time.Now.
