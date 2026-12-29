@@ -2,6 +2,36 @@
 
 Every release of the limes module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.189.0](https://github.com/oleg-tkachuk/limes/compare/v0.188.6...v0.189.0) (2026-12-29)
+
+### ⚠ BREAKING CHANGES
+
+* NewIssuer refuses a Store or a Biscuit holding a nil
+  pointer as ErrInvalidConfig; it panicked at the first call. Delegate no
+  longer catches a store that records a child too deep against its contract.
+* Verifier.ErrorResponse answers store_unavailable,
+  outcome_unknown and tenant_budget_busy 503, store_timeout 504 and
+  cursor_repeated 502, each internal, 500, before. outcome_unknown is one of
+  limes's own codes, which limestest.WithoutMeter no longer leaves out.
+  Errors of the nested modules are answered with other codes too: an
+  exchange's outage is temporarily_unavailable, 503, a pgstore record
+  write's lost commit outcome_unknown, 503, and a redisreplay outage
+  store_unavailable, 503.
+
+### Features
+
+* bound a revocation cache's upstream lookups ([bd0715e](https://github.com/oleg-tkachuk/limes/commit/bd0715ed213b12d337877c84ae1de27109c20515))
+* make Issue and Delegate safe to send again ([14c55a9](https://github.com/oleg-tkachuk/limes/commit/14c55a9479c48ac141cc6d96aedcf62cf0008a16))
+
+### Bug Fixes
+
+* answer a dependency's outage by its code, with Retry-After ([b9561f4](https://github.com/oleg-tkachuk/limes/commit/b9561f403cd08c3d56b437b950e7d37c02eba18d))
+* **jwks:** share a failed fetch's outcome with every waiter ([203f256](https://github.com/oleg-tkachuk/limes/commit/203f25699e3d48df18100121785eb57f81d45717))
+
+### Codes
+
+* added: `temporarily_unavailable`
+
 ## [0.188.6](https://github.com/oleg-tkachuk/limes/compare/v0.188.5...v0.188.6) (2026-12-28)
 
 ### Bug Fixes
