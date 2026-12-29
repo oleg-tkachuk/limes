@@ -2,6 +2,19 @@
 
 Every release of the pgstore module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.88.0](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.87.0...pgstore%2Fv0.88.0) (2026-12-29)
+
+### ⚠ BREAKING CHANGES
+
+* **pgstore:** DeleteUsage answers limes.ErrConflict where holds of the
+  capability keep being made while it runs. ReleaseExpired, ReleaseMatching,
+  SetTenantBudget, DeleteUsage and PurgeOrphans answer a second deadlock
+  limes.ErrStoreUnavailable, store_unavailable, 503, rather than internal, 500.
+
+### Bug Fixes
+
+* **pgstore:** close three races between leases, holds and resets ([6d44cd8](https://github.com/oleg-tkachuk/limes/commit/6d44cd8643b1e8ec6ae241e8d1627f343e8be0a5))
+
 ## [0.87.0](https://github.com/oleg-tkachuk/limes/compare/pgstore%2Fv0.86.0...pgstore%2Fv0.87.0) (2026-12-29)
 
 ### ⚠ BREAKING CHANGES
