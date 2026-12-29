@@ -61,19 +61,22 @@ func (s *UsageStore) ReleaseMatching(ctx context.Context, req meter.ReleaseMatch
 		where += "\n      AND c.id = $" + strconv.Itoa(len(args))
 	}
 	var res meter.ReleaseMatchingResult
-	err := inTx(func(tx pgx.Tx) error {
-		holds, err := collectHolds(ctx, tx, sqlMatchingHoldsHead+where+sqlMatchingHoldsTail, args...)
-		if err != nil {
-			return err
-		}
-		if err := s.releaseHolds(ctx, tx, holds, true); err != nil {
-			return err
-		}
-		res.Released = int64(len(holds))
-		for _, h := range holds {
-			res.Tenants = append(res.Tenants, h.tenantID)
-		}
-		return nil
+	err := s.retryDeadlock(ctx, string(meter.StoreOperationReleaseMatching), func() error {
+		return inTx(func(tx pgx.Tx) error {
+			res = meter.ReleaseMatchingResult{}
+			holds, err := collectHolds(ctx, tx, sqlMatchingHoldsHead+where+sqlMatchingHoldsTail, args...)
+			if err != nil {
+				return err
+			}
+			if err := s.releaseHolds(ctx, tx, holds, true); err != nil {
+				return err
+			}
+			res.Released = int64(len(holds))
+			for _, h := range holds {
+				res.Tenants = append(res.Tenants, h.tenantID)
+			}
+			return nil
+		})
 	})
 	if err != nil {
 		return meter.ReleaseMatchingResult{}, err

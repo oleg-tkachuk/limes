@@ -33,7 +33,9 @@ const logKeyOp = "op"
 // logKeyAttempts is how many times a call has run, as a log line counts.
 const logKeyAttempts = "attempts"
 
-// The meter calls retryDeadlock retries, as a log line names them.
+// The meter calls retryDeadlock retries, as a log line names them, beside
+// the housekeeping calls and SetTenantBudget, named by their
+// meter.StoreOperation.
 const (
 	retriedBump        = "Bump"
 	retriedCharge      = string(meter.StoreOperationCharge)

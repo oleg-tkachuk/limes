@@ -70,6 +70,18 @@ that is `v0.133.0`, `pgstore/v0.44.0` and `pgstore/v0.45.0`.
 | `rc.2` | `v0.123.0` | `v0.1.71` | `v0.39.0` | `v0.8.0` | — | — |
 | `rc.1` | `v0.117.0` | `v0.1.65` | `v0.35.1` | `v0.6.2` | — | — |
 
+## pgstore/v0.88.0
+
+- `DeleteUsage` also releases a hold that a `Reserve` made while it ran, by
+  running again. Where holds of the capability keep being made, it is refused
+  after 3 runs as `limes.ErrConflict`, `conflict`, 409, dropping nothing: call
+  it again. It left such a hold behind, whose release later took its amount
+  off the restarted counters.
+- `ReleaseExpired`, `ReleaseMatching`, `SetTenantBudget`, `DeleteUsage` and
+  `PurgeOrphans` run again when PostgreSQL aborts them to break a deadlock, and
+  answer a second one `limes.ErrStoreUnavailable`, `store_unavailable`, 503,
+  as the calls that charge do. They answered the first `internal`, 500.
+
 ## exchange/v0.31.0
 
 - `Exchanger.Exchange` under `Config.Exchanges` refuses, with
