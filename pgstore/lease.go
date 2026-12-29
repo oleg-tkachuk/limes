@@ -122,9 +122,9 @@ WHERE capability_id = $1`
 
 	// sqlDueLeases are the leases past their end at $1 — the database's
 	// now() when $1 is NULL (conn.dueAt) — soonest first, at most $2, with
-	// their tenants (migration 033's index).
+	// their tenants and ids (migration 033's index).
 	sqlDueLeases = `
-SELECT capability_id, tenant_id FROM limes.usage
+SELECT capability_id, tenant_id, lease_id FROM limes.usage
 WHERE lease_id IS NOT NULL AND lease_expires <= coalesce($1::pg_catalog.timestamptz, now())
 ORDER BY lease_expires, capability_id
 LIMIT $2`
@@ -162,7 +162,7 @@ SET lease_ancestors = ARRAY(SELECT a FROM unnest(u.lease_ancestors) WITH ORDINAL
 FROM held WHERE u.capability_id = held.capability_id`
 
 	sqlOrphanLeases = `
-SELECT u.capability_id, u.tenant_id FROM limes.usage u
+SELECT u.capability_id, u.tenant_id, NULL::pg_catalog.uuid FROM limes.usage u
 WHERE u.lease_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ` + lineageView + ` c WHERE c.id = u.capability_id)
 ORDER BY u.capability_id
 LIMIT $1`
@@ -376,9 +376,10 @@ func (s *UsageStore) Lease(ctx context.Context, req meter.LeaseRequest) (meter.L
 		})
 	}
 	// A lease to settle first is settled in a transaction of its own, and
-	// the lease opened again.
+	// the lease opened again: that lease alone, since another call may have
+	// settled it and opened one meanwhile, which this one then tops up.
 	settleFirst := func() error {
-		if _, err := s.settle(ctx, meter.StoreOperationLease, req.Subject.CapabilityID(), req.Subject.TenantID()); err != nil && !errors.Is(err, meter.ErrLeaseNotFound) {
+		if _, err := s.settle(ctx, meter.StoreOperationLease, req.Subject.CapabilityID(), req.Subject.TenantID(), out.ID); err != nil && !errors.Is(err, meter.ErrLeaseNotFound) {
 			return err
 		}
 		return nil
@@ -387,10 +388,14 @@ func (s *UsageStore) Lease(ctx context.Context, req meter.LeaseRequest) (meter.L
 		op: retriedLease, lost: errLeaseStale, gaveUp: errLeaseKeptStale,
 		about: []any{slog.String(logKeyCapability, req.Subject.CapabilityID().String())},
 	}, open, settleFirst)
-	return out, err
+	if err != nil {
+		return meter.Lease{}, err
+	}
+	return out, nil
 }
 
-// lease is Lease in tx.
+// lease is Lease in tx. Beside errLeaseStale it returns the id of the lease
+// to settle first.
 func (s *UsageStore) lease(ctx context.Context, tx pgx.Tx, req meter.LeaseRequest) (meter.Lease, error) {
 	subject, unit := req.Subject, req.Subject.UnitCode()
 	capID, tenantID := subject.CapabilityID(), subject.TenantID()
@@ -421,7 +426,7 @@ func (s *UsageStore) lease(ctx context.Context, tx pgx.Tx, req meter.LeaseReques
 	// one is settled below, by the top-up, in its own period, so one of a
 	// period the tenant has since closed charges that period nothing now.
 	if self.lease.held() && (!self.lease.openAt(asOf) || !slices.Equal(self.lease.ancestors, ancestorIDs(ancestors))) {
-		return meter.Lease{}, errLeaseStale
+		return meter.Lease{ID: self.lease.id}, errLeaseStale
 	}
 	refuse := func(err error) error { return err }
 	if err := checkCeilings(c, ceilingCheck{amount: req.Amount, budget: subject.Budget(), unit: unit, capID: capID, ancestors: ancestors}, refuse); err != nil {
@@ -511,19 +516,24 @@ func (s *UsageStore) SettleLease(ctx context.Context, req meter.SettleLeaseReque
 	if err := req.Validate(); err != nil {
 		return meter.Lease{}, err
 	}
-	return s.settle(ctx, meter.StoreOperationSettleLease, req.Subject.CapabilityID(), req.Subject.TenantID())
+	return s.settle(ctx, meter.StoreOperationSettleLease, req.Subject.CapabilityID(), req.Subject.TenantID(), anyLease)
 }
 
-// settle settles capID's lease in a transaction of its own, scoped to its
-// tenant, run again should the lease move while it was locked
-// (retryLeaseMoved).
-func (s *UsageStore) settle(ctx context.Context, op meter.StoreOperation, capID, tenantID uuid.UUID) (meter.Lease, error) {
+// anyLease is settle's leaseID for whichever lease the capability holds.
+var anyLease = uuid.Nil()
+
+// settle settles capID's lease leaseID, or whichever it holds for anyLease,
+// in a transaction of its own, scoped to its tenant, run again should the
+// lease move while it was locked (retryLeaseMoved). ErrLeaseNotFound when
+// the capability holds another by then: one opened since the caller read
+// leaseID is not its to settle.
+func (s *UsageStore) settle(ctx context.Context, op meter.StoreOperation, capID, tenantID, leaseID uuid.UUID) (meter.Lease, error) {
 	var out meter.Lease
 	attempt := func() error {
 		return s.retryDeadlock(ctx, retriedSettleLease, func() error {
 			return s.inTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 				var err error
-				out, err = s.settleLease(ctx, tx, capID, op)
+				out, err = s.settleLease(ctx, tx, capID, leaseID, op)
 				return err
 			})
 		})
@@ -544,7 +554,7 @@ SELECT tenant_id, unit_code, ` + sqlLeaseColumns + `,
        (SELECT 1 FROM (SELECT pg_advisory_xact_lock_shared(` + tenantLockKeyOpen + `u.tenant_id` + tenantLockKeyClose + `)) shared)
 FROM limes.usage u WHERE capability_id = $2 AND lease_id IS NOT NULL`
 
-// settleLease ends capID's lease in tx: what it spent is charged to its
+// settleLease ends capID's lease leaseID (settle) in tx: what it spent is charged to its
 // ancestors and its tenant — the tenant's while the lease's period is still
 // the current one — and the requests it made counted on its ancestors; what
 // it holds is released from them and from its capability, which spent its
@@ -555,7 +565,7 @@ FROM limes.usage u WHERE capability_id = $2 AND lease_id IS NOT NULL`
 // locked, as every call that writes the tenant's aggregate or its stripe
 // shares it: a SetTenantBudget or an erase waits for it, and it for them,
 // whatever else either locks.
-func (s *UsageStore) settleLease(ctx context.Context, tx pgx.Tx, capID uuid.UUID, op meter.StoreOperation) (meter.Lease, error) {
+func (s *UsageStore) settleLease(ctx context.Context, tx pgx.Tx, capID, leaseID uuid.UUID, op meter.StoreOperation) (meter.Lease, error) {
 	var tenantID uuid.UUID
 	var unit string
 	var read leaseColumns
@@ -568,6 +578,9 @@ func (s *UsageStore) settleLease(ctx context.Context, tx pgx.Tx, capID uuid.UUID
 		return meter.Lease{}, err
 	}
 	seen := read.state()
+	if leaseID != anyLease && seen.id != leaseID {
+		return meter.Lease{}, meter.ErrLeaseNotFound
+	}
 	now := s.clock()
 	c, err := s.lock(ctx, tx, lockRequest{now: now, op: op, tenantID: tenantID, existing: append([]uuid.UUID{capID}, seen.ancestors...)})
 	if err != nil {
@@ -591,8 +604,8 @@ func (s *UsageStore) settleLease(ctx context.Context, tx pgx.Tx, capID uuid.UUID
 // spent is charged to the ancestors and the tenant — the tenant's while l's
 // period is still the current one — and the requests it made counted on the
 // ancestors; what it holds is released from them and from self, which spent
-// its share, and counted its requests, as they were made. SettleLease and a
-// top-up (lease) settle through it.
+// its share, and counted its requests, as they were made. Every settlement
+// goes through it.
 func settleLeaseInto(c *counters, self *usageRow, l leaseState) {
 	self.reserved = max0(self.reserved - l.remaining())
 	self.reservedRequests = max(self.reservedRequests-l.requestsRemaining(), 0)
@@ -618,16 +631,17 @@ func settleLeaseInto(c *counters, self *usageRow, l leaseState) {
 // is c or was delegated from it, over the delegation tree on record rather
 // than lease_ancestors, which drops the capabilities whose counters went.
 var sqlMatchingLeasesHead = `
-SELECT u.capability_id, u.tenant_id FROM limes.usage u
+SELECT u.capability_id, u.tenant_id, NULL::pg_catalog.uuid FROM limes.usage u
 JOIN ` + lineageView + ` h ON h.id = u.capability_id
 WHERE u.lease_id IS NOT NULL AND ($1::pg_catalog.uuid IS NULL OR u.tenant_id = $1) AND h.revoked
   AND EXISTS (
     SELECT 1 FROM ` + lineageView + ` c
     WHERE c.id IN (` + sqlChainUp("u.capability_id") + `) AND c.tenant_id = u.tenant_id`
 
-// leaseholder is a capability holding a lease, and its tenant.
+// leaseholder is a capability holding a lease, its tenant, and the lease to
+// settle: anyLease for whichever it holds when it is settled.
 type leaseholder struct {
-	capID, tenantID uuid.UUID
+	capID, tenantID, leaseID uuid.UUID
 }
 
 // settleEach settles the lease of each holder query names, each in a
@@ -642,7 +656,12 @@ func (s *UsageStore) settleEach(ctx context.Context, op meter.StoreOperation, in
 		}
 		holders, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (leaseholder, error) {
 			var h leaseholder
-			return h, row.Scan(&h.capID, &h.tenantID)
+			var leaseID *uuid.UUID
+			err := row.Scan(&h.capID, &h.tenantID, &leaseID)
+			if leaseID != nil {
+				h.leaseID = *leaseID
+			}
+			return h, err
 		})
 		return err
 	})
@@ -651,7 +670,7 @@ func (s *UsageStore) settleEach(ctx context.Context, op meter.StoreOperation, in
 	}
 	var settled []leaseholder
 	for _, h := range holders {
-		if _, err := s.settle(ctx, op, h.capID, h.tenantID); err != nil {
+		if _, err := s.settle(ctx, op, h.capID, h.tenantID, h.leaseID); err != nil {
 			if errors.Is(err, meter.ErrLeaseNotFound) {
 				continue
 			}

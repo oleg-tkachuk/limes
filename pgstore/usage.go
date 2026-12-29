@@ -561,26 +561,28 @@ func (s *UsageStore) SetTenantBudget(ctx context.Context, req meter.SetTenantBud
 	}
 	var out meter.TenantBudget
 	set := func() error {
-		return s.inTenantTx(ctx, req.TenantID, func(tx pgx.Tx) error {
-			// Alone on the tenant, the call sees none of its calls in
-			// flight, and none starts until it commits: no call reads the
-			// aggregate as it was, stripes after the fold, or charges
-			// against the ceiling it replaces.
-			if err := s.takeTenantAlone(ctx, tx, req.TenantID); err != nil {
-				return err
-			}
-			// A reset closes the period: what the tenant's leases spent is
-			// the closing period's, so they are settled into it first, in
-			// the reset's own transaction, which a lease opening meanwhile
-			// waits for rather than slipping in between.
-			if req.ResetSpend {
-				if err := s.settleTenantLeases(ctx, tx, req.TenantID); err != nil {
+		return s.retryDeadlock(ctx, string(settledReset), func() error {
+			return s.inTenantTx(ctx, req.TenantID, func(tx pgx.Tx) error {
+				// Alone on the tenant, the call sees none of its calls in
+				// flight, and none starts until it commits: no call reads the
+				// aggregate as it was, stripes after the fold, or charges
+				// against the ceiling it replaces.
+				if err := s.takeTenantAlone(ctx, tx, req.TenantID); err != nil {
 					return err
 				}
-			}
-			var err error
-			out, err = s.setTenantBudget(ctx, tx, req)
-			return err
+				// A reset closes the period: what the tenant's leases spent is
+				// the closing period's, so they are settled into it first, in
+				// the reset's own transaction, which a lease opening meanwhile
+				// waits for rather than slipping in between.
+				if req.ResetSpend {
+					if err := s.settleTenantLeases(ctx, tx, req.TenantID); err != nil {
+						return err
+					}
+				}
+				var err error
+				out, err = s.setTenantBudget(ctx, tx, req)
+				return err
+			})
 		})
 	}
 	if !req.ResetSpend {
@@ -601,20 +603,20 @@ func (s *UsageStore) settleTenantLeases(ctx context.Context, tx pgx.Tx, tenant u
 	if err != nil || len(leases.holders) == 0 {
 		return err
 	}
-	if _, err := s.lock(ctx, tx, lockRequest{now: s.clock(), op: meter.StoreOperationSetTenantBudget, tenantID: tenant, existing: leases.counters}); err != nil {
-		return err
-	}
-	return s.settleLocked(ctx, tx, settledReset, leases)
+	return s.settleAndRelease(ctx, tx, settledReset, leases, nil, false)
 }
 
 // leasesToSettle are the leases a call settles in its own transaction:
-// their holders, and the counters and tenant aggregates settling them
-// writes, which the call locks with its own, together, in the order every
-// call takes. A lease that opens meanwhile waits for the call; one that
-// opened between the read of the leases and the lock is found by the
-// call's check, and the call runs again (errLeaseOpened).
+// their holders, with the ancestors each lease was held against when read,
+// and the counters and tenant aggregates settling them writes, which the
+// call locks with its own, together, in the order every call takes. A lease
+// that opens meanwhile waits for the call; one that opened between the read
+// of the leases and the lock is found by the call's check, and the call
+// runs again (errLeaseOpened).
 type leasesToSettle struct {
 	holders, counters, tenants []uuid.UUID
+	// ancestors are by holder, in holders' order.
+	ancestors [][]uuid.UUID
 }
 
 // readLeases reads the leaseholders query names with arg, and what settling
@@ -641,32 +643,11 @@ func readLeases(ctx context.Context, tx pgx.Tx, query string, arg any) (leasesTo
 			return l, err
 		}
 		l.holders = append(l.holders, holder)
-		l.counters = append(append(l.counters, holder), read.state().ancestors...)
+		l.ancestors = append(l.ancestors, read.ancestors)
+		l.counters = append(append(l.counters, holder), read.ancestors...)
 		l.tenants = append(l.tenants, tenant)
 	}
 	return l, nil
-}
-
-// settleLocked settles l's leases in tx, which holds every lock settling
-// them takes, and logs how many it settled for op.
-func (s *UsageStore) settleLocked(ctx context.Context, tx pgx.Tx, op meter.StoreOperation, l leasesToSettle) error {
-	settled := 0
-	for _, holder := range l.holders {
-		_, err := s.settleLease(ctx, tx, holder, op)
-		switch {
-		case errors.Is(err, meter.ErrLeaseNotFound):
-		case errors.Is(err, errLeaseMoved):
-			// Not while tx holds every counter the leases are on, which the
-			// callers take first; kept should a caller lock less.
-			return errLeaseOpened
-		case err != nil:
-			return err
-		default:
-			settled++
-		}
-	}
-	s.log.InfoContext(ctx, "pgstore: settled the leases a call must not leave open", slog.String(logKeyOp, string(op)), slog.Int(logKeyLeases, settled))
-	return nil
 }
 
 // setTenantBudget is SetTenantBudget in tx.
@@ -1011,8 +992,10 @@ LIMIT $1`
 	// does waits for its lease's settlement (dropUsage).
 	sqlDeleteUsage = `DELETE FROM limes.usage WHERE capability_id = ANY ($1) AND lease_id IS NULL`
 
-	// sqlUsageLeft is whether any counters of $1 remain.
-	sqlUsageLeft = `SELECT EXISTS (SELECT 1 FROM limes.usage WHERE capability_id = ANY ($1))`
+	// sqlUsageLeft is whether any counters or holds of $1 remain.
+	sqlUsageLeft = `
+SELECT EXISTS (SELECT 1 FROM limes.usage WHERE capability_id = ANY ($1))
+    OR EXISTS (SELECT 1 FROM limes.reservations WHERE capability_id = ANY ($1))`
 
 	// sqlTenantLeased is whether tenant $1 has a lease open.
 	sqlTenantLeased = `SELECT EXISTS (SELECT 1 FROM limes.usage WHERE tenant_id = $1 AND lease_id IS NOT NULL)`
@@ -1043,16 +1026,18 @@ func (s *UsageStore) ReleaseExpired(ctx context.Context, req meter.ReleaseExpire
 	}
 	limit := meter.HousekeepingLimit(req.Limit)
 	var released int64
-	err := s.inHousekeepingTx(ctx, func(tx pgx.Tx) error {
-		holds, err := collectHolds(ctx, tx, sqlDueHolds, s.dueAt(), limit)
-		if err != nil {
-			return err
-		}
-		if err := s.releaseHolds(ctx, tx, holds, true); err != nil {
-			return err
-		}
-		released = int64(len(holds))
-		return nil
+	err := s.retryDeadlock(ctx, string(meter.StoreOperationReleaseExpired), func() error {
+		return s.inHousekeepingTx(ctx, func(tx pgx.Tx) error {
+			holds, err := collectHolds(ctx, tx, sqlDueHolds, s.dueAt(), limit)
+			if err != nil {
+				return err
+			}
+			if err := s.releaseHolds(ctx, tx, holds, true); err != nil {
+				return err
+			}
+			released = int64(len(holds))
+			return nil
+		})
 	})
 	if err != nil {
 		return meter.ReleaseExpiredResult{}, err
@@ -1071,25 +1056,57 @@ func collectHolds(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]
 }
 
 // releaseHolds releases each of holds, locked, from every counter that
-// still holds it, and deletes them: every counter the releases write is
-// locked and read together first (lockReleased), the releases summed in
-// memory, and all of it written in one batch, with COMMIT when last — a
-// batch of any size takes as many round trips as one hold.
+// still holds it, and deletes them, as settleAndRelease does with no lease
+// to settle.
 func (s *UsageStore) releaseHolds(ctx context.Context, tx pgx.Tx, holds []hold, last bool) error {
 	if len(holds) == 0 {
 		return nil
 	}
-	r, err := lockReleased(ctx, tx, holds, leasesToSettle{})
+	return s.settleAndRelease(ctx, tx, "", leasesToSettle{}, holds, last)
+}
+
+// settleAndRelease settles leases, for op, and releases holds, locked, and
+// deletes them: every counter that writes is locked and read together first
+// (lockReleased), the settlements and releases summed in memory, and all of
+// it written in one batch, with COMMIT when last — a batch of any size takes
+// as many round trips as one hold.
+//
+// The tenants' stripes are folded once, by that lock, and none is written
+// after it: a call that wrote or folded a stripe while it held the aggregate
+// or another stripe would wait on a second fold, ReleaseExpired's say, that
+// waits on it.
+func (s *UsageStore) settleAndRelease(ctx context.Context, tx pgx.Tx, op meter.StoreOperation, leases leasesToSettle, holds []hold, last bool) error {
+	r, err := lockReleased(ctx, tx, holds, leases)
 	if err != nil {
 		return err
 	}
 	s.logBulkFold(ctx, r.folded)
+	settled, err := r.settle(leases)
+	if err != nil {
+		return err
+	}
 	ids := make([]uuid.UUID, 0, len(holds))
 	for _, h := range holds {
 		r.release(h)
 		ids = append(ids, h.id)
 	}
-	return sendWrites(ctx, tx, append(r.writes(s.clock()), heldStmt{sql: sqlDeleteHolds, args: []any{ids}}), last)
+	writes := r.writes(s.clock())
+	for _, holder := range settled {
+		writes = append(writes, heldStmt{sql: sqlClearLease, args: []any{holder}})
+	}
+	if len(ids) > 0 {
+		writes = append(writes, heldStmt{sql: sqlDeleteHolds, args: []any{ids}})
+	}
+	if err := sendWrites(ctx, tx, writes, last); err != nil {
+		return err
+	}
+	if len(leases.holders) > 0 {
+		for _, tenant := range sortedUnique(leases.tenants) {
+			s.reportTenantWait(ctx, lockRequest{op: op, tenantID: tenant}, r.waits[tenant])
+		}
+		s.log.InfoContext(ctx, "pgstore: settled the leases a call must not leave open", slog.String(logKeyOp, string(op)), slog.Int(logKeyLeases, len(settled)))
+	}
+	return nil
 }
 
 // sqlDeleteHolds deletes the holds $1.
@@ -1105,6 +1122,33 @@ type releasedRows struct {
 	// folded is how many stripes the lock folded into the tenants'
 	// aggregates.
 	folded int64
+	// waits is how long locking each tenant's aggregate took, by the
+	// database's clock.
+	waits map[uuid.UUID]time.Duration
+}
+
+// settle settles on r each lease of leases still held, as it stands now
+// that its row is locked, and returns the holders whose lease it settled.
+// A lease held against other ancestors than when it was read, which r may
+// not hold, is errLeaseOpened: the call runs again.
+func (r *releasedRows) settle(leases leasesToSettle) ([]uuid.UUID, error) {
+	var settled []uuid.UUID
+	for i, holder := range leases.holders {
+		self, ok := r.usage[holder]
+		if !ok || !self.lease.held() {
+			continue
+		}
+		if !slices.Equal(self.lease.ancestors, leases.ancestors[i]) {
+			return nil, errLeaseOpened
+		}
+		c := &counters{usage: r.usage}
+		t := r.tenants[leases.tenants[i]]
+		c.tenant = *t
+		settleLeaseInto(c, self, self.lease)
+		*t = c.tenant
+		settled = append(settled, holder)
+	}
+	return settled, nil
 }
 
 // release returns h to every counter of r that still holds it, as
@@ -1169,8 +1213,10 @@ func lockReleased(ctx context.Context, tx pgx.Tx, holds []hold, leases leasesToS
 		b.Queue(sqlLockCopies, capID, copies[capID])
 	}
 	for _, t := range tenants {
+		b.Queue(sqlClock)
 		b.Queue(sqlFoldStripes, t, false)
 		b.Queue(sqlLockTenant, t)
+		b.Queue(sqlClock)
 	}
 	br := tx.SendBatch(ctx, b)
 	r, err := readReleased(br, copyCaps, tenants)
@@ -1179,7 +1225,7 @@ func lockReleased(ctx context.Context, tx pgx.Tx, holds []hold, leases leasesToS
 
 // readReleased reads lockReleased's batch from br.
 func readReleased(br pgx.BatchResults, copyCaps, tenants []uuid.UUID) (*releasedRows, error) {
-	r := &releasedRows{usage: map[uuid.UUID]*usageRow{}, copies: map[uuid.UUID]map[string]*copyRow{}, tenants: map[uuid.UUID]*budgetRow{}}
+	r := &releasedRows{usage: map[uuid.UUID]*usageRow{}, copies: map[uuid.UUID]map[string]*copyRow{}, tenants: map[uuid.UUID]*budgetRow{}, waits: map[uuid.UUID]time.Duration{}}
 	rows, err := br.Query()
 	if err != nil {
 		return nil, err
@@ -1207,6 +1253,10 @@ func readReleased(br pgx.BatchResults, copyCaps, tenants []uuid.UUID) (*released
 		r.copies[capID] = byID
 	}
 	for _, id := range tenants {
+		var before, after time.Time
+		if err := br.QueryRow().Scan(&before); err != nil {
+			return nil, err
+		}
 		folded, err := scanFold(br.QueryRow())
 		r.folded += folded
 		if err != nil {
@@ -1217,6 +1267,10 @@ func readReleased(br pgx.BatchResults, copyCaps, tenants []uuid.UUID) (*released
 			return nil, err
 		}
 		r.tenants[id] = &t
+		if err := br.QueryRow().Scan(&after); err != nil {
+			return nil, err
+		}
+		r.waits[id] = max(after.Sub(before), 0)
 	}
 	return r, nil
 }
@@ -1232,12 +1286,12 @@ func sortedUnique(ids []uuid.UUID) []uuid.UUID {
 const logKeyLeases = "leases"
 
 // settleAttempts bounds how often a call that settles leases before it acts
-// settles them again, for leases opened in between.
+// settles them again, for leases or holds opened in between.
 const settleAttempts = 3
 
-// errLeaseOpened is a call's own transaction finding a lease opened since
-// the call settled the leases before it.
-var errLeaseOpened = fmt.Errorf("%w: pgstore: a lease was opened after the leases were settled", limes.ErrInternal)
+// errLeaseOpened is a call's own transaction finding a lease or a hold
+// opened since the call settled or listed those before it.
+var errLeaseOpened = fmt.Errorf("%w: pgstore: a lease or a hold was opened after a call settled those before it", limes.ErrInternal)
 
 // The calls settledThen runs, as a log line names them.
 const (
@@ -1247,8 +1301,8 @@ const (
 )
 
 // settledThen runs settle, which settles the leases op must not outlive,
-// then act, op's own transaction; when act finds a lease opened in
-// between, it has rolled back, and both run again, at most settleAttempts
+// then act, op's own transaction; when act finds a lease or a hold opened
+// in between, it has rolled back, and both run again, at most settleAttempts
 // times in all. Past them the call is refused as limes.ErrConflict.
 func (s *UsageStore) settledThen(ctx context.Context, op meter.StoreOperation, settle, act func() error) error {
 	for attempt := 1; ; attempt++ {
@@ -1260,10 +1314,10 @@ func (s *UsageStore) settledThen(ctx context.Context, op meter.StoreOperation, s
 			return err
 		}
 		if attempt == settleAttempts {
-			s.log.ErrorContext(ctx, "pgstore: leases kept opening while a call settled them", slog.String(logKeyOp, string(op)), slog.Int(logKeyAttempts, attempt))
-			return fmt.Errorf("%w: %s: leases kept opening while it settled them", limes.ErrConflict, op)
+			s.log.ErrorContext(ctx, "pgstore: leases or holds kept opening while a call settled them", slog.String(logKeyOp, string(op)), slog.Int(logKeyAttempts, attempt))
+			return fmt.Errorf("%w: %s: leases or holds kept opening while it settled them", limes.ErrConflict, op)
 		}
-		s.log.WarnContext(ctx, "pgstore: settling a lease opened while a call settled them", slog.String(logKeyOp, string(op)), slog.Int(logKeyAttempts, attempt))
+		s.log.WarnContext(ctx, "pgstore: settling a lease or a hold opened while a call settled them", slog.String(logKeyOp, string(op)), slog.Int(logKeyAttempts, attempt))
 	}
 }
 
@@ -1280,28 +1334,30 @@ func (s *UsageStore) DeleteUsage(ctx context.Context, req meter.DeleteUsageReque
 	// restarted counters no longer keep, and a lease opening meanwhile
 	// waits for the drop rather than slipping in between.
 	drop := func() error {
-		return s.inTx(ctx, func(tx pgx.Tx) error {
-			ids := []uuid.UUID{req.CapabilityID}
-			leases, err := readLeases(ctx, tx, sqlLeasesFrom, req.CapabilityID)
-			if err != nil {
-				return err
-			}
-			if err := s.dropUsage(ctx, tx, ids, leases); err != nil {
-				return err
-			}
-			// Its counters restart, and its keyed bumps with them; an
-			// orphan's, which PurgeOrphans drops, stay to replay.
-			if _, err := tx.Exec(ctx, sqlDeleteBumps, ids); err != nil {
-				return err
-			}
-			var below bool
-			if err := tx.QueryRow(ctx, sqlLeasedBelow, ids).Scan(&below); err != nil {
-				return err
-			}
-			if below {
-				return errLeaseOpened
-			}
-			return nil
+		return s.retryDeadlock(ctx, string(settledDeleteUsage), func() error {
+			return s.inTx(ctx, func(tx pgx.Tx) error {
+				ids := []uuid.UUID{req.CapabilityID}
+				leases, err := readLeases(ctx, tx, sqlLeasesFrom, req.CapabilityID)
+				if err != nil {
+					return err
+				}
+				if err := s.dropUsage(ctx, tx, ids, leases); err != nil {
+					return err
+				}
+				// Its counters restart, and its keyed bumps with them; an
+				// orphan's, which PurgeOrphans drops, stay to replay.
+				if _, err := tx.Exec(ctx, sqlDeleteBumps, ids); err != nil {
+					return err
+				}
+				var below bool
+				if err := tx.QueryRow(ctx, sqlLeasedBelow, ids).Scan(&below); err != nil {
+					return err
+				}
+				if below {
+					return errLeaseOpened
+				}
+				return nil
+			})
 		})
 	}
 	// No lease is left to forget the capability: the drop refused one held
@@ -1330,8 +1386,10 @@ func (s *UsageStore) PurgeOrphans(ctx context.Context, req meter.PurgeOrphansReq
 	var purged int64
 	var dropped []uuid.UUID
 	drop := func() error {
-		return scoped(func(tx pgx.Tx) error {
-			return s.dropOrphans(ctx, tx, limit, &purged, &dropped)
+		return s.retryDeadlock(ctx, string(settledPurgeOrphans), func() error {
+			return scoped(func(tx pgx.Tx) error {
+				return s.dropOrphans(ctx, tx, limit, &purged, &dropped)
+			})
 		})
 	}
 	err := s.settledThen(ctx, settledPurgeOrphans, settle, drop)
@@ -1386,16 +1444,11 @@ func (s *UsageStore) dropUsage(ctx context.Context, tx pgx.Tx, ids []uuid.UUID, 
 	}
 	holds := slices.DeleteFunc(locked, func(h hold) bool { return !slices.Contains(ids, h.capID) })
 	if len(leases.holders) > 0 {
-		r, err := lockReleased(ctx, tx, holds, leases)
-		if err != nil {
-			return err
-		}
-		s.logBulkFold(ctx, r.folded)
-		if err := s.settleLocked(ctx, tx, settledDeleteUsage, leases); err != nil {
-			return err
-		}
+		err = s.settleAndRelease(ctx, tx, settledDeleteUsage, leases, holds, false)
+	} else {
+		err = s.releaseHolds(ctx, tx, holds, false)
 	}
-	if err := s.releaseHolds(ctx, tx, holds, false); err != nil {
+	if err != nil {
 		return err
 	}
 	for _, q := range []string{sqlDeleteUsage, sqlDeleteCopies, sqlForgetAncestors} {
@@ -1404,12 +1457,16 @@ func (s *UsageStore) dropUsage(ctx context.Context, tx pgx.Tx, ids []uuid.UUID, 
 		}
 	}
 	// sqlDeleteUsage keeps a row holding a lease, which only one opened
-	// since its settlement can: settled first, it must not go unsettled.
-	var leased bool
-	if err := tx.QueryRow(ctx, sqlUsageLeft, ids).Scan(&leased); err != nil {
+	// since its settlement can: settled first, it must not go unsettled. A
+	// hold of ids left was made since the holds were listed, by a Reserve
+	// the delete then waited for: it must be released with the counters that
+	// held it, or its release later would take another hold's amount off
+	// the restarted ones.
+	var left bool
+	if err := tx.QueryRow(ctx, sqlUsageLeft, ids).Scan(&left); err != nil {
 		return err
 	}
-	if leased {
+	if left {
 		return errLeaseOpened
 	}
 	return nil

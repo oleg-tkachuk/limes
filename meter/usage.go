@@ -458,8 +458,8 @@ type UsageHousekeeping interface {
 	// settle or release them afterwards. A capability with no row is no
 	// error: there is nothing to drop. It settles the leases of the
 	// capability and of those below it first; a store that cannot keep new
-	// ones out meanwhile may refuse it as limes.ErrConflict, dropping
-	// nothing, and the caller tries again. It refuses what
+	// leases, or new holds of the capability, out meanwhile may refuse it as
+	// limes.ErrConflict, dropping nothing, and the caller tries again. It refuses what
 	// DeleteUsageRequest.Validate refuses.
 	DeleteUsage(ctx context.Context, req DeleteUsageRequest) error
 
