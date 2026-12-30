@@ -2,6 +2,17 @@
 
 Every release of the exchange module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.31.1](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.31.0...exchange%2Fv0.31.1) (2026-12-30)
+
+### Bug Fixes
+
+* **deps:** update go dependencies ([027fa7e](https://github.com/oleg-tkachuk/limes/commit/027fa7e746746dddb604fbc758b8dc69fc3dae17))
+* **deps:** update go dependencies ([#1202](https://github.com/oleg-tkachuk/limes/issues/1202)) ([a8e551a](https://github.com/oleg-tkachuk/limes/commit/a8e551adc51bc950798851e9b4e487730bc6a6a5))
+
+### Dependencies
+
+* require limes v0.190.2
+
 ## [0.31.0](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.30.0...exchange%2Fv0.31.0) (2026-12-29)
 
 ### ⚠ BREAKING CHANGES
