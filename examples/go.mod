@@ -20,7 +20,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/jackc/pgx/v5 v5.14.1
 	github.com/jwx-go/jwkfetch/v4 v4.0.4
-	github.com/lestrrat-go/jwx/v4 v4.8.0
+	github.com/lestrrat-go/jwx/v4 v4.9.0
 	github.com/oleg-tkachuk/limes v0.190.1
 	github.com/oleg-tkachuk/limes/exchange v0.1.1
 	github.com/oleg-tkachuk/limes/pgstore v0.29.3
@@ -55,9 +55,9 @@ require (
 	github.com/jackc/puddle/v2 v2.2.4 // indirect
 	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/lestrrat-go/blackmagic v1.0.4 // indirect
-	github.com/lestrrat-go/dsig v1.5.0 // indirect
-	github.com/lestrrat-go/httpcc v1.0.1 // indirect
-	github.com/lestrrat-go/httprc/v3 v3.0.6 // indirect
+	github.com/lestrrat-go/dsig v1.5.1 // indirect
+	github.com/lestrrat-go/httpcc v1.0.2 // indirect
+	github.com/lestrrat-go/httprc/v3 v3.0.7 // indirect
 	github.com/lestrrat-go/option/v2 v2.0.0 // indirect
 	github.com/lestrrat-go/option/v3 v3.0.0-alpha1 // indirect
 	github.com/lufia/plan9stats v0.0.0-20261101121723-be84dd9509a0 // indirect
