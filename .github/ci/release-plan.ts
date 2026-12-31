@@ -34,7 +34,7 @@
 // here: merge-green.ts holds it, and the run after that push makes the plan
 // again.
 //
-// It acts through GH_TOKEN, AUTOMERGE_TOKEN in release.yaml: a branch pushed
+// It acts through GH_TOKEN, the app's token in release.yaml: a branch pushed
 // with the workflow's own token would start no CI. Without it, it warns and
 // does nothing. semantic-release's dry runs read the same token.
 
@@ -420,7 +420,7 @@ const ALL_MODULES = "all";
 async function main(): Promise<void> {
   const token = optionalEnv("GH_TOKEN");
   if (token === undefined) {
-    warning("AUTOMERGE_TOKEN is not set; no release is proposed (see release.yaml)");
+    warning("neither the GitHub App nor AUTOMERGE_TOKEN is set up; no release is proposed (see release.yaml)");
     return;
   }
   const repository = requireEnv("GITHUB_REPOSITORY");

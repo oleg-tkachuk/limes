@@ -1,9 +1,10 @@
 // Who the merge automation acts for, on which branch, and which changes it
 // leaves to a person.
 //
-// merge-green.ts merges a pull request through AUTOMERGE_TOKEN only for one
-// into BASE_BRANCH whose author could have pushed the change themselves, so
-// the token never does for someone what they could not do.
+// merge-green.ts merges a pull request only for one into BASE_BRANCH whose
+// author could have pushed the change themselves, or is the app the
+// automation acts as, so its token never does for someone what they could
+// not do.
 
 import type { Author, ChangedFile, GitHub } from "./lib/github.ts";
 import { shellPatternToRegExp } from "./lib/glob.ts";
@@ -130,4 +131,16 @@ export async function canPush(github: GitHub, login: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+// mayMerge reports whether author's pull request is the automation's to
+// merge: one by somebody who can push here, or by app, the slug of the app
+// the automation itself acts as, which is no collaborator. Only main's
+// workflows can act as it (repo-settings.ts), so what it proposed is what
+// they did.
+export async function mayMerge(github: GitHub, author: Author, app: string | undefined): Promise<boolean> {
+  if (app !== undefined && author.bot && author.login === app) {
+    return true;
+  }
+  return canPush(github, author.login);
 }

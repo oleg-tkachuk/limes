@@ -9,7 +9,7 @@ name: Task library
 # .github/ci/tasklib-update.ts. The pull request changes what CI runs, so
 # auto-merge.yaml leaves it to a person.
 #
-# It acts through AUTOMERGE_TOKEN, never GITHUB_TOKEN: a branch pushed with
+# It acts through the app, never GITHUB_TOKEN: a branch pushed with
 # GITHUB_TOKEN would get no CI (auto-merge.yaml).
 
 on:
@@ -33,11 +33,11 @@ jobs:
     name: Propose the task library's newest release
     runs-on: ubuntu-26.04
     timeout-minutes: 10
-    # AUTOMERGE_TOKEN lives in this environment, which only main may deploy
+    # The app's key lives in this environment, which only main may deploy
     # to (auto-merge.yaml).
     environment: automerge
     permissions:
-      contents: read # the checkout; the push and the pull request act through AUTOMERGE_TOKEN
+      contents: read # the checkout; the push and the pull request act through the app
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,12 +54,56 @@ jobs:
           checksum: ${{ env.TASK_SHA256 }}
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # Minted last, so no step before it can read it. Until the app exists
+      # (CONTRIBUTING.md), AUTOMERGE_TOKEN stands in.
+      - name: Take the app's token
+        id: app
+        if: vars.AUTOMERGE_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.AUTOMERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMERGE_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Propose the update
         env:
           EVENT: ${{ github.event_name }}
-          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.AUTOMERGE_TOKEN }}
           GIT_AUTHOR_NAME: github-actions[bot]
           GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
           GIT_COMMITTER_NAME: github-actions[bot]
           GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
         run: node .github/ci/tasklib-update.ts
+
+  # Opens an issue when a run on main fails, and closes it once one passes:
+  # nobody waits on this workflow. See .github/ci/schedule-health.ts.
+  report:
+    name: Report the result
+    needs: [update]
+    if: "!cancelled() && github.ref == 'refs/heads/main'"
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write # the issue that says this workflow fails
+    steps:
+      - name: Check out the scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/ci
+            .github/actions
+
+      - name: Set up the CI scripts
+        uses: ./.github/actions/setup-ci
+
+      - name: Report the result
+        env:
+          ISSUES_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.workflow }}
+          NEEDS: ${{ toJSON(needs) }}
+          HEAD_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node .github/ci/schedule-health.ts

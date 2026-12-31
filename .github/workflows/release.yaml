@@ -218,7 +218,7 @@ jobs:
   # from the semantic-release dry runs of main's head. A pull request that
   # cuts a major is a draft, which auto-merge.yaml leaves for a person. One
   # main has moved past with code waits there for the plan this job makes
-  # again after that push (merge-green.ts). It acts through AUTOMERGE_TOKEN,
+  # again after that push (merge-green.ts). It acts through the app,
   # never GITHUB_TOKEN: a branch pushed with GITHUB_TOKEN would get no CI,
   # and its pull request would wait forever on its required check
   # (auto-merge.yaml, which then merges it). Without the secret it warns and
@@ -229,11 +229,11 @@ jobs:
     if: needs.release.outputs.releasable == 'true' && (inputs.channel || 'release') == 'release'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
-    # AUTOMERGE_TOKEN lives in this environment, which only main may deploy
+    # The app's key lives in this environment, which only main may deploy
     # to (auto-merge.yaml).
     environment: automerge
     permissions:
-      contents: read # the checkout; the push and the pull request act through AUTOMERGE_TOKEN
+      contents: read # the checkout; the push and the pull request act through the app
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -256,9 +256,21 @@ jobs:
         with:
           release-tooling: true
 
+      # Minted last, so no step before it can read it. Until the app exists
+      # (CONTRIBUTING.md), AUTOMERGE_TOKEN stands in.
+      - name: Take the app's token
+        id: app
+        if: vars.AUTOMERGE_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.AUTOMERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMERGE_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Propose the next release
         env:
-          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.AUTOMERGE_TOKEN }}
           MODULE: ${{ inputs.module || 'all' }}
           MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
           GIT_AUTHOR_NAME: github-actions[bot]

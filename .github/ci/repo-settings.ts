@@ -16,8 +16,8 @@
 //      the issue forms send reporters to, and Dependabot alerts, which
 //      Renovate's vulnerabilityAlerts reads (renovate.json).
 //   4. Admits main alone to deploy to the automerge and release
-//      environments, whose AUTOMERGE_TOKEN and RELEASE_DEPLOY_KEY only
-//      main's copy of a workflow may then read (auto-merge.yaml,
+//      environments, whose secrets (ENVIRONMENT_SECRETS) only main's
+//      copy of a workflow may then read (auto-merge.yaml,
 //      release.yaml). The secrets themselves are left alone, but one still
 //      set on the repository, which any branch's workflow may read, is
 //      warned of.
@@ -70,6 +70,7 @@ export const ENVIRONMENTS: readonly string[] = ["automerge", "release"];
 // of a workflow could read them, the environment notwithstanding.
 // repo-settings.test.ts holds every job reading one to its environment.
 export const ENVIRONMENT_SECRETS: Readonly<Record<string, string>> = {
+  AUTOMERGE_APP_KEY: "automerge",
   AUTOMERGE_TOKEN: "automerge",
   RELEASE_DEPLOY_KEY: "release",
 };
@@ -80,7 +81,8 @@ export const ADMIN_ROLE_ID = 5;
 // The admin may merge a pull request the required check holds back — a check
 // that cannot run never locks main against its maintainer — and may push
 // nothing to main directly: every change goes through a pull request
-// (CONTRIBUTING.md).
+// (CONTRIBUTING.md). The automation merges as an app that is no admin, so
+// the ruleset holds it (auto-merge.yaml).
 export const BYPASS_MODE = "pull_request";
 // ALWAYS_BYPASS lets an actor past a ruleset's every rule: a deploy key past
 // tagCreationRuleset, the release workflow pushing its tags with one.

@@ -41,7 +41,7 @@ describe("mergeGreen", () => {
   async function run(over: Partial<PullRequest>, files: string[], count?: number | null): Promise<boolean> {
     data.files[SHA] = changed(...files);
     data.pulls.set(PR, pull({ changedFiles: count === null ? undefined : (count ?? files.length), ...over }));
-    await mergeGreen(fakeGitHub(data), SHA, ONE_PR);
+    await mergeGreen(fakeGitHub(data), SHA, ONE_PR, "limes-merge");
     return data.calls.includes(`merge ${PR} ${SHA}`);
   }
 
@@ -57,6 +57,9 @@ describe("mergeGreen", () => {
     ["into another branch", false, { baseRef: "release/v1" }, ["verifier.go"]],
     ["by someone who can only read", false, { author: { login: "reader", bot: false } }, ["verifier.go"]],
     ["by someone the API does not know", false, { author: { login: "stranger", bot: false } }, ["verifier.go"]],
+    ["the automation's own app's", true, { author: { login: "limes-merge", bot: true } }, ["CHANGELOG.md"]],
+    ["a user named as the app is not the app", false, { author: { login: "limes-merge", bot: false } }, ["CHANGELOG.md"]],
+    ["another app's", false, { author: { login: "some-app", bot: true } }, ["CHANGELOG.md"]],
     ["moved past the tested commit", false, { headSha: OTHER_SHA }, ["verifier.go"]],
     ["a workflow", false, {}, [".github/workflows/ci.yaml"]],
     ["a CI script", false, {}, [".github/ci/merge-green.ts"]],
