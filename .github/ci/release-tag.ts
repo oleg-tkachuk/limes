@@ -23,12 +23,12 @@
 // A plan merged stale is refused by check, before any tag is made or pushed
 // (lib/stale-plan.ts): when main, as the release pull request's merge found
 // it, holds a commit since the plan's base that releases a module in the
-// plan, or makes one it leaves out due, the versions the plan wrote are not
-// those of the code its merge holds. release-stale.ts drafts such a pull
-// request while it is open; this catches one made ready by hand. The run
-// fails naming the commits; the release merge is reverted, and the next
-// plan counts them. A merge whose shape is not a release commit merged into
-// main cannot be judged, and is tagged as before, with a warning.
+// plan, the versions the plan wrote are not those of the code its merge
+// holds. merge-green.ts holds such a pull request; this catches one merged
+// by hand, or a commit that landed as it merged. The run fails naming the
+// commits; the release merge is reverted, and the next plan counts them. A
+// merge whose shape is not a release commit merged into main cannot be
+// judged, and is tagged as before, with a warning.
 //
 // A release of limes while a line of candidates of its next major is open
 // sets the step output follow-candidate, and release.yaml cuts the next
@@ -46,7 +46,7 @@ import { runMain } from "./lib/main.ts";
 import { compareVersions } from "./lib/go-modules.ts";
 import { ROOT_MODULE, releaseCommits, releasedModules, selectModule, type Module, type ReleaseCommits } from "./lib/modules.ts";
 import { candidateLineOpen } from "./lib/prerelease.ts";
-import { lastStableTag, loadPolicy, type Policy } from "./lib/release-policy.ts";
+import { lastStableTag } from "./lib/release-policy.ts";
 import { publish, publishLeftBehind, warmGoProxy, type Fetch } from "./lib/releases.ts";
 import { seedLine } from "./lib/seed.ts";
 import { parentsOf, planBaseOf, short, staleLines, staleModules } from "./lib/stale-plan.ts";
@@ -70,7 +70,6 @@ export interface Tagger {
 export interface Judge {
   root: string;
   commits: ReleaseCommits;
-  policy: Policy;
 }
 
 // Command names what a step asks.
@@ -137,7 +136,7 @@ export async function refuseStale(t: Judge): Promise<void> {
       warning(`${short(merge)}, which brought ${tags.join(", ")}: ${based.unknown}; whether its plan is stale cannot be told`);
       continue;
     }
-    const staled = await staleModules({ root: t.root, release, base: based.base, head: before, commits: t.commits, policy: t.policy });
+    const staled = await staleModules({ root: t.root, release, base: based.base, head: before, commits: t.commits });
     if (staled.length === 0) {
       info(`${short(merge)}: its plan, from ${short(based.base)}, is current with main as it merged, ${short(before)}`);
       continue;
@@ -196,7 +195,7 @@ async function main(): Promise<void> {
     throw new Error(`usage: release-tag.ts ${Command.Check}|${Command.Tag}`);
   }
   const root = (await git(["rev-parse", "--show-toplevel"])).trim();
-  await (command === Command.Check ? refuseStale({ root, commits: releaseCommits(), policy: loadPolicy(root) }) : tag(root));
+  await (command === Command.Check ? refuseStale({ root, commits: releaseCommits() }) : tag(root));
 }
 
 // tag tags and publishes what is planned, and says whether a candidate

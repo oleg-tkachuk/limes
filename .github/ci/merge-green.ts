@@ -17,6 +17,11 @@
 // whose green check is no evidence. Its files are those of HEAD_SHA, read
 // through the compare API as GitHub lists them, not from a diff's headers.
 //
+// The release pull request (RELEASE_BRANCH) is held too once main holds a
+// change of code its plan never counted: the versions it writes would not be
+// those of the code its merge tags. Every such push has the release plan made
+// again (release-plan.ts), whose own CI run comes back here.
+//
 // While the required check of main's own newest CI run failed, nothing is
 // merged: two pull requests
 // each green alone can break main together, and merging more onto a broken
@@ -27,12 +32,13 @@
 // Without GH_TOKEN it warns and does nothing: a merge made with the
 // workflow's own GITHUB_TOKEN would start no CI on main (auto-merge.yaml).
 
+import { reachesCode } from "./changes.ts";
 import { notice, summarize, table, warning } from "./lib/actions.ts";
 import { optionalEnv, requireEnv } from "./lib/env.ts";
 import { gitHubFor, type GitHub, type PullRequest, type PullRequestRun } from "./lib/github.ts";
 import { runMain } from "./lib/main.ts";
 import { CI_WORKFLOW, COMPLETED, RED, SUCCESS, requiredConclusion } from "./lib/runs.ts";
-import { BASE_BRANCH, changesCi, filesListedInFull, isOwnRun, isRenovate, mayMerge, nestedModuleChange } from "./merge-policy.ts";
+import { BASE_BRANCH, COMPARE_FILES_CAP, RELEASE_BRANCH, changesCi, filesListedInFull, isOwnRun, isRenovate, mayMerge, nestedModuleChange, pathsOf } from "./merge-policy.ts";
 
 // COMMIT_ID is a full commit id, the only HEAD_SHA a run passes.
 const COMMIT_ID = /^[0-9a-f]{40}$/;
@@ -127,7 +133,7 @@ export async function mergeIfGreen(github: GitHub, number: number, headSha: stri
   if (!(await mayMerge(github, pr.author, app))) {
     return decided(false, `#${number} is by ${pr.author.login}, who cannot push here; left for a person to merge`);
   }
-  const refused = await filesRefusal(github, pr, headSha);
+  const refused = (await filesRefusal(github, pr, headSha)) ?? (await planRefusal(github, number, headSha));
   if (refused !== undefined) {
     return decided(false, refused);
   }
@@ -165,6 +171,21 @@ async function filesRefusal(github: GitHub, pr: PullRequest, headSha: string): P
     return `#${pr.number} changes ${nested} beyond its requirements, which decides what CI tests; left for a person to merge`;
   }
   return undefined;
+}
+
+// planRefusal is why the release pull request waits for its next plan, or
+// undefined when number is not the release pull request, or main holds
+// nothing but documentation past the commit headSha was planned from. A
+// listing that stops at the API's cap may leave code out, so it holds.
+async function planRefusal(github: GitHub, number: number, headSha: string): Promise<string | undefined> {
+  if ((await github.sameRepoPullRequest(RELEASE_BRANCH, BASE_BRANCH)) !== number) {
+    return undefined;
+  }
+  const { files } = await github.compare(headSha, BASE_BRANCH);
+  if (files.length < COMPARE_FILES_CAP && !reachesCode(pathsOf(files))) {
+    return undefined;
+  }
+  return `#${number} plans a release from before ${BASE_BRANCH}'s newest code; the next release run plans it again`;
 }
 
 // pullRequestNumbers reads the workflow_run's pull_requests, refusing any

@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { CHANGELOG, TITLE } from "./changelog.ts";
 import { fakeData, fakeGitHub, type FakeData } from "./lib/fake-github.ts";
 import { releaseCommits } from "./lib/modules.ts";
-import type { Policy } from "./lib/release-policy.ts";
 import { tempRepo, type TempRepo } from "./lib/temp-repo.ts";
 import { followWithCandidate, refuseStale, tagReleases, type Tagger } from "./release-tag.ts";
 
@@ -19,10 +18,6 @@ const IDENTITY = ["-c", "user.name=test", "-c", "user.email=test@example.invalid
 const NO_PAUSE = 0;
 // MERGE_MESSAGE is the release pull request's merge commit's subject.
 const MERGE_MESSAGE = "Merge pull request #1 from example/release/next";
-// EVERY_COMMIT_DUE makes a module due on its first pending commit;
-// NEVER_DUE, on none.
-const EVERY_COMMIT_DUE: Policy = { minorCommits: 1, patchCommits: 1, maxAgeDays: 1, immediateTypes: [] };
-const NEVER_DUE: Policy = { minorCommits: 99, patchCommits: 99, maxAgeDays: 99, immediateTypes: [] };
 
 // changelog is a changelog of entries, newest first.
 function changelog(...entries: string[]): string {
@@ -81,7 +76,7 @@ describe("tagReleases", () => {
     };
   }
 
-  const check = (policy: Policy = NEVER_DUE) => refuseStale({ root: repo.dir, commits: releaseCommits(), policy });
+  const check = () => refuseStale({ root: repo.dir, commits: releaseCommits() });
 
   const tagged = async (tag: string) => (await repo.run("rev-list", "-n", "1", tag)).trim();
 
@@ -115,26 +110,21 @@ describe("tagReleases", () => {
     await assert.rejects(check(), (err: Error) => {
       assert.match(err.message, /fix\(pgstore\)!: a break after the plan/);
       assert.match(err.message, /pgstore\/v0\.1\.1/);
-      assert.match(err.message, /which the plan releases/);
+      assert.match(err.message, /releases pgstore \(minor\)/);
       assert.match(err.message, /Revert the release pull request's merge/);
       return true;
     });
   });
 
-  test("refuses a plan merged after a commit that makes a module it leaves out due", async () => {
-    await mergedAfter(["otelmetric/fix.go", "fix(otelmetric): a fix after the plan"]);
-    await assert.rejects(check(EVERY_COMMIT_DUE), /fix\(otelmetric\): a fix after the plan.*leaves out and it makes due/);
-  });
-
-  test("lets pass a plan merged after commits that release nothing, or leave a module out of it short of due", async () => {
+  test("lets pass a plan merged after commits that release nothing, or only a module it leaves out", async () => {
     await mergedAfter(["README.md", "docs: a word"], ["tools/x.txt", "chore: a chore"], ["otelmetric/fix.go", "fix(otelmetric): a fix"]);
     await check();
   });
 
   test("lets pass a plan nothing followed, and no plan at all", async () => {
-    await check(EVERY_COMMIT_DUE);
+    await check();
     await tagReleases(tagger());
-    await check(EVERY_COMMIT_DUE);
+    await check();
   });
 
   test("tags nothing once every entry is tagged", async () => {

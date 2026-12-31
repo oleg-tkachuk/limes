@@ -204,3 +204,20 @@ Renovate update of a vulnerable dependency, whose subject ends in
 
 The age is the plan's alone to weigh: a day passing does not stale a plan
 already made.
+
+## Amendment, 2026-12-31: Stale plans, held once
+
+Layer 1 above took a workflow on every push to main, a script that judged
+the plan with the release's own analyzer, a comment, and a draft that three
+scripts set and read, and that meant two things, a major and a stale plan.
+
+`merge-green.ts` now asks one question before it merges the release pull
+request: does main hold a change of code past the commit it was cut from? If
+so it does not merge, and the release run after that push makes the plan
+again, whose CI run asks once more. The question is coarser: a test changed
+since holds the plan too, for one more CI cycle. `release-stale.yaml` and
+`release-stale.ts` are gone, and a draft means a major alone.
+
+Layer 2 stays, for a merge by hand and for a commit that lands as the merge
+does. It judges the modules the plan releases alone: one the plan leaves out
+is not tagged, so a commit that makes it due makes no version wrong.
