@@ -230,6 +230,7 @@ jobs:
     needs: [judge, tag]
     if: >-
       !cancelled() && needs.judge.result == 'success' && needs.judge.outputs.releasable == 'true' &&
+      needs.judge.outputs.commit == github.sha &&
       (inputs.channel == 'prerelease' || needs.tag.outputs.follow-candidate == 'true')
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -279,7 +280,7 @@ jobs:
   cut-candidates:
     name: Cut the release candidates
     needs: [judge, prepare-candidates]
-    if: "!cancelled() && needs.prepare-candidates.result == 'success' && needs.prepare-candidates.outputs.any == 'true'"
+    if: "!cancelled() && needs.judge.outputs.commit == github.sha && needs.prepare-candidates.result == 'success' && needs.prepare-candidates.outputs.any == 'true'"
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     # As the tag job: the deploy key, and no release tooling beside it.
