@@ -10,19 +10,22 @@ name: Auto-merge
 # waited is merged (the main job below). A job outside the check fails the
 # run without holding a merge.
 #
-# The merge acts through AUTOMERGE_TOKEN — a fine-grained token or GitHub App
-# token with Contents and Pull requests write on this repository, and
-# Actions read, as it reads main's newest CI run and its jobs — and never
-# through GITHUB_TOKEN. That is not a style choice: a merge made with
-# GITHUB_TOKEN starts no workflow, so it would land on main with no CI run,
-# and ci.yaml would never dispatch the release. Without the secret it warns
-# and does nothing.
+# The merge acts as a GitHub App of the maintainer's with Contents and Pull
+# requests write on this repository, and Actions read, as it reads main's
+# newest CI run and its jobs — and never through GITHUB_TOKEN. That is not a
+# style choice: a merge made with GITHUB_TOKEN starts no workflow, so it
+# would land on main with no CI run, and ci.yaml would never dispatch the
+# release. Nor through a token of the maintainer's: an admin bypasses main's
+# ruleset, so GitHub itself would let such a merge past a red check, while
+# the app is held to it. Its token lasts one job. Until the app exists
+# (CONTRIBUTING.md) AUTOMERGE_TOKEN, a fine-grained token, stands in;
+# without either the job warns and does nothing.
 #
-# The token is a secret of the automerge environment, not of the repository,
-# and that environment admits main alone (Settings → Environments →
-# automerge → Deployment branches: main). A workflow a collaborator pushes on
-# any other branch therefore cannot read it: only the reviewed copy of this
-# job, and of release.yaml's, on main can.
+# The app's key and the token are secrets of the automerge environment, not
+# of the repository, and that environment admits main alone (Settings →
+# Environments → automerge → Deployment branches: main). A workflow a
+# collaborator pushes on any other branch therefore cannot read them: only
+# the reviewed copy of this job, and of release.yaml's, on main can.
 #
 # The merge is decided when the run that tested the pull request completes,
 # not armed ahead of it: workflow_run runs main's copy of this workflow and of
@@ -49,7 +52,7 @@ on:
     workflows: [CI]
     types: [completed]
 
-# Nothing at the top level; the token that acts is AUTOMERGE_TOKEN.
+# Nothing at the top level; the token that acts is the app's.
 permissions: {}
 
 concurrency:
@@ -66,10 +69,10 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 5
-    # AUTOMERGE_TOKEN lives in this environment, which only main may deploy to.
+    # The app's key lives in this environment, which only main may deploy to.
     environment: automerge
     permissions:
-      contents: read # the checkout below; the merge itself acts through AUTOMERGE_TOKEN
+      contents: read # the checkout below; the merge itself acts through the app
     steps:
       # main's scripts: workflow_run runs the default branch's workflow, and
       # its checkout is the default branch's, never the pull request's.
@@ -85,9 +88,23 @@ jobs:
       - name: Set up the CI scripts
         uses: ./.github/actions/setup-ci
 
+      # Minted last, so no step before it can read it. Until the app exists
+      # (CONTRIBUTING.md), AUTOMERGE_TOKEN stands in.
+      - name: Take the app's token
+        id: app
+        if: vars.AUTOMERGE_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.AUTOMERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMERGE_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-actions: read
+
       - name: Merge the pull request at the commit its run tested
         env:
-          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.AUTOMERGE_TOKEN }}
+          AUTOMERGE_APP: ${{ steps.app.outputs.app-slug }}
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           PULL_REQUESTS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
@@ -105,10 +122,10 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 10
-    # AUTOMERGE_TOKEN lives in this environment, which only main may deploy to.
+    # The app's key lives in this environment, which only main may deploy to.
     environment: automerge
     permissions:
-      contents: read # the checkout below; the merges act through AUTOMERGE_TOKEN
+      contents: read # the checkout below; the merges act through the app
       issues: write # the issue that says main is red
       actions: read # the jobs of the run, read for its required check
     steps:
@@ -123,10 +140,24 @@ jobs:
       - name: Set up the CI scripts
         uses: ./.github/actions/setup-ci
 
+      # Minted last, so no step before it can read it. Until the app exists
+      # (CONTRIBUTING.md), AUTOMERGE_TOKEN stands in.
+      - name: Take the app's token
+        id: app
+        if: vars.AUTOMERGE_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.AUTOMERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMERGE_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-actions: read
+
       - name: Report main's health and merge what waited for it
         env:
           ISSUES_TOKEN: ${{ github.token }}
-          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.AUTOMERGE_TOKEN }}
+          AUTOMERGE_APP: ${{ steps.app.outputs.app-slug }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}

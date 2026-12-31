@@ -15,7 +15,7 @@
 // a newer one, with whatever a person pushed to its branch. merge-green.ts leaves
 // the pull request to a person: it changes what CI runs.
 //
-// It acts through GH_TOKEN, AUTOMERGE_TOKEN in tasklib.yaml: a branch pushed
+// It acts through GH_TOKEN, the app's token in tasklib.yaml: a branch pushed
 // with the workflow's own token would start no CI. Without it, it warns and
 // does nothing. The bump runs without the token: it fetches a library release
 // nobody here has read yet.
@@ -140,7 +140,7 @@ export async function proposeUpdate(u: Updater): Promise<number | undefined> {
 async function main(): Promise<void> {
   const token = optionalEnv("GH_TOKEN");
   if (token === undefined) {
-    warning("AUTOMERGE_TOKEN is not set; no update of the task library is proposed (see tasklib.yaml)");
+    warning("neither the GitHub App nor AUTOMERGE_TOKEN is set up; no update of the task library is proposed (see tasklib.yaml)");
     return;
   }
   const repository = requireEnv("GITHUB_REPOSITORY");
