@@ -41,6 +41,10 @@ test("every tested module's directive is on one line", () => {
   const directive = (dir: string) => /^go (\S+)$/m.exec(readFileSync(new URL(`${dir}/go.mod`, root), "utf8"))?.[1] ?? "";
   const lines = new Set([".", "redisreplay", "otelmetric", "exchange", "biscuit"].map((d) => directive(d).split(".").slice(0, 2).join(".")));
   assert.equal(lines.size, 1);
+  // The floor job, which holds the floor to that line, is skipped while the
+  // floor is the toolchain itself (changes.ts).
+  const { env } = parse(readFileSync(new URL("../workflows/ci.yaml", import.meta.url), "utf8")) as { env: { GO_FLOOR_VERSION: string } };
+  assert.ok(floorOnLine(env.GO_FLOOR_VERSION, directive(".")), `${env.GO_FLOOR_VERSION} is not on the line of ${directive(".")}`);
 });
 
 describe("checkFloor", () => {

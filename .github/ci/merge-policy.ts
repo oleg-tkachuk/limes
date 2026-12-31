@@ -6,7 +6,7 @@
 // automation acts as, so its token never does for someone what they could
 // not do.
 
-import type { Author, ChangedFile, GitHub } from "./lib/github.ts";
+import type { Author, ChangedFile, GitHub, PullRequestRun } from "./lib/github.ts";
 import { shellPatternToRegExp } from "./lib/glob.ts";
 import { changesBeyondRequirements } from "./lib/gomod.ts";
 
@@ -116,6 +116,15 @@ export async function nestedModuleChange(github: GitHub, files: readonly Changed
     }
   }
   return undefined;
+}
+
+// isOwnRun reports whether run ran for pull request number into BASE_BRANCH
+// and for nothing else. GitHub lists every open pull request of the head
+// branch on a run, so one opened by somebody else from the same branch would
+// otherwise lend this one its verdict and its title.
+export function isOwnRun(run: PullRequestRun, number: number): boolean {
+  const [ran] = run.pullRequests;
+  return run.pullRequests.length === 1 && ran?.number === number && ran.baseRef === BASE_BRANCH;
 }
 
 // canPush reports whether login can push to the repository. An author the API

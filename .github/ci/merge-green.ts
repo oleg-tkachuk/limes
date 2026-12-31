@@ -32,7 +32,7 @@ import { optionalEnv, requireEnv } from "./lib/env.ts";
 import { gitHubFor, type GitHub, type PullRequest, type PullRequestRun } from "./lib/github.ts";
 import { runMain } from "./lib/main.ts";
 import { CI_WORKFLOW, COMPLETED, RED, SUCCESS, requiredConclusion } from "./lib/runs.ts";
-import { BASE_BRANCH, changesCi, filesListedInFull, isRenovate, mayMerge, nestedModuleChange } from "./merge-policy.ts";
+import { BASE_BRANCH, changesCi, filesListedInFull, isOwnRun, isRenovate, mayMerge, nestedModuleChange } from "./merge-policy.ts";
 
 // COMMIT_ID is a full commit id, the only HEAD_SHA a run passes.
 const COMMIT_ID = /^[0-9a-f]{40}$/;
@@ -81,15 +81,12 @@ export function heldBack(pr: PullRequest, headSha: string): string | undefined {
 }
 
 // ownRun is the run that decides pr: the newest pull_request run of CI at its
-// head that ran for it into main and for nothing else. A green check of the
-// same name at the same commit — another pull request's run into another
-// base, another app's — is not its verdict, and neither is a run that also
-// lists another pull request: GitHub lists every open pull request of the
-// head branch on a run, so one opened by somebody else from the same branch
-// would otherwise lend pr its verdict and its title.
+// head that ran for it into main and for nothing else (isOwnRun). A green
+// check of the same name at the same commit — another pull request's run into
+// another base, another app's — is not its verdict.
 export async function ownRun(github: GitHub, pr: PullRequest): Promise<PullRequestRun | undefined> {
   const runs = await github.pullRequestRuns(CI_WORKFLOW, pr.headSha);
-  return runs.find((r) => r.pullRequests.length === 1 && r.pullRequests[0]?.number === pr.number && r.pullRequests[0]?.baseRef === BASE_BRANCH);
+  return runs.find((r) => isOwnRun(r, pr.number));
 }
 
 // unpassed is why pr's own run does not let it merge, or undefined when it

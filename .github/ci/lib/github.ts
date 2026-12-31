@@ -110,10 +110,11 @@ export interface RunState {
   url: string;
 }
 
-// PullRequestRun is a pull_request run of a workflow: whether and how it
-// ended, the title it ran under — the pull request's title then, which its
+// PullRequestRun is a pull_request run of a workflow: its id, whether and how
+// it ended, the title it ran under — the pull request's title then, which its
 // checks read — and the pull requests, with their base, it ran for.
 export interface PullRequestRun {
+  id: number;
   status: string;
   conclusion: string | undefined;
   title: string;
@@ -422,6 +423,7 @@ class OctokitGitHub implements GitHub {
     return data.workflow_runs
       .sort((a, b) => b.run_number - a.run_number)
       .map((r) => ({
+        id: r.id,
         status: r.status ?? "",
         conclusion: r.conclusion ?? undefined,
         title: r.display_title,
