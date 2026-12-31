@@ -192,9 +192,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.judge.outputs.commit }}
           # The tags, and the commits they and the changelogs are read from.
           fetch-depth: 0
+
+      # The run's own commit is checked out, and moved on only along main: a
+      # commit that is no descendant of it on main fails the job.
+      - name: Move to the commit judged
+        env:
+          COMMIT: ${{ needs.judge.outputs.commit }}
+        run: |
+          git merge-base --is-ancestor "$COMMIT" origin/main
+          git merge --quiet --ff-only "$COMMIT"
 
       # Without the release tooling, and no dependency cache: this job holds
       # the deploy key.
@@ -234,9 +242,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.judge.outputs.commit }}
           # Every tag, those the job before pushed among them.
           fetch-depth: 0
+
+      - name: Move to the commit judged
+        env:
+          COMMIT: ${{ needs.judge.outputs.commit }}
+        run: |
+          git merge-base --is-ancestor "$COMMIT" origin/main
+          git merge --quiet --ff-only "$COMMIT"
 
       - name: Set up the CI scripts
         uses: ./.github/actions/setup-ci
@@ -277,8 +291,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.judge.outputs.commit }}
           fetch-depth: 0
+
+      - name: Move to the commit judged
+        env:
+          COMMIT: ${{ needs.judge.outputs.commit }}
+        run: |
+          git merge-base --is-ancestor "$COMMIT" origin/main
+          git merge --quiet --ff-only "$COMMIT"
 
       - name: Set up the CI scripts
         uses: ./.github/actions/setup-ci
