@@ -2,6 +2,17 @@
 
 Every release of the exchange module, newest first, from its release notes. Written by the release pull request before each release is tagged (.github/ci/release-plan.ts); not edited by hand.
 
+## [0.31.2](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.31.1...exchange%2Fv0.31.2) (2026-12-31)
+
+### Bug Fixes
+
+* **deps:** update module github.com/lestrrat-go/jwx/v4 to v4.9.1 ([f7c844b](https://github.com/oleg-tkachuk/limes/commit/f7c844bdaa4bee598307e747466d1f6e583b7978))
+* **deps:** update module github.com/lestrrat-go/jwx/v4 to v4.9.1 ([#1211](https://github.com/oleg-tkachuk/limes/issues/1211)) ([663c631](https://github.com/oleg-tkachuk/limes/commit/663c631ded22f0055676fe641536a46805ead9fe))
+
+### Dependencies
+
+* require limes v0.190.3
+
 ## [0.31.1](https://github.com/oleg-tkachuk/limes/compare/exchange%2Fv0.31.0...exchange%2Fv0.31.1) (2026-12-30)
 
 ### Bug Fixes
