@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 	"github.com/oleg-tkachuk/limes/meter"
 )
 
@@ -138,7 +139,7 @@ func (s *UsageStore) tenantBusy(ctx context.Context, tx pgx.Tx, tenant uuid.UUID
 	}
 	if err != nil {
 		s.log.WarnContext(ctx, "pgstore: gave up on a tenant's calls in flight and could not read who held it: SetTenantBudget changed nothing",
-			append(attrs, slog.String(logKeyError, err.Error()))...)
+			append(attrs, logsafe.Error(logKeyError, err))...)
 		return errors.Join(busy, err)
 	}
 	attrs = append(attrs, slog.Int(logKeyHolders, busy.Holders))

@@ -10,6 +10,7 @@ import (
 
 	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/internal/errs"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 	"github.com/oleg-tkachuk/limes/meter"
 )
 
@@ -71,17 +72,17 @@ func (c conn) retryDeadlock(ctx context.Context, op string, call func() error) e
 	err := call()
 	if isDeadlock(err) && !errors.As(err, new(deadlockOutside)) {
 		c.log.WarnContext(ctx, "pgstore: retrying a meter call PostgreSQL aborted to break a deadlock",
-			slog.String(logKeyOp, op), slog.Any(logKeyError, err))
+			slog.String(logKeyOp, op), logsafe.Error(logKeyError, err))
 		err = call()
 		if isDeadlock(err) {
 			c.log.WarnContext(ctx, "pgstore: a meter call deadlocked again; answered with a code to retry",
-				slog.String(logKeyOp, op), slog.String(logKeyCode, string(limes.CodeStoreUnavailable)), slog.Any(logKeyError, err))
+				slog.String(logKeyOp, op), slog.String(logKeyCode, string(limes.CodeStoreUnavailable)), logsafe.Error(logKeyError, err))
 			return errs.Errorf("%w: %w", limes.ErrStoreUnavailable, err)
 		}
 	}
 	if errors.Is(err, meter.ErrOutcomeUnknown) {
 		c.log.WarnContext(ctx, "pgstore: lost the answer to a meter call's commit; it may have committed",
-			slog.String(logKeyOp, op), slog.Any(logKeyError, err))
+			slog.String(logKeyOp, op), logsafe.Error(logKeyError, err))
 	}
 	return err
 }

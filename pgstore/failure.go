@@ -12,6 +12,7 @@ import (
 
 	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/internal/errs"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 )
 
 // logKeyCode and logKeySQLState name a classified failure's code and the
@@ -30,7 +31,7 @@ func reportFailure(ctx context.Context, log *slog.Logger, err error, writes bool
 		return err
 	}
 	code, _ := limes.CodeOf(classified)
-	attrs := []slog.Attr{slog.String(logKeyCode, string(code)), slog.Any(logKeyError, err)}
+	attrs := []slog.Attr{slog.String(logKeyCode, string(code)), logsafe.Error(logKeyError, err)}
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		attrs = append(attrs, slog.String(logKeySQLState, pgErr.Code))
 	}

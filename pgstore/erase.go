@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/oleg-tkachuk/limes"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 	"github.com/oleg-tkachuk/limes/meter"
 )
 
@@ -266,7 +267,7 @@ func (s *UsageStore) EraseTenantUsage(ctx context.Context, req meter.EraseTenant
 			level = slog.LevelWarn
 		}
 		s.log.Log(ctx, level, "pgstore: erasing a tenant's usage did not commit",
-			slog.String(logKeyOp, opEraseTenantUsage), slog.String(logKeyTenant, req.TenantID.String()), slog.Any(logKeyError, err))
+			slog.String(logKeyOp, opEraseTenantUsage), slog.String(logKeyTenant, req.TenantID.String()), logsafe.Error(logKeyError, err))
 		return meter.EraseTenantUsageResult{}, err
 	}
 	s.log.InfoContext(ctx, "pgstore: erased a tenant's usage",

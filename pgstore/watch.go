@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/oleg-tkachuk/limes"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 )
 
 // RevocationChannel is the channel the schema notifies on every statement
@@ -163,7 +164,7 @@ var errNoConnect = fmt.Errorf("%w: pgstore: RevocationWatcher.Connect required",
 func (w RevocationWatcher) Run(ctx context.Context) error {
 	log := w.logger()
 	if err := w.check(); err != nil {
-		log.ErrorContext(ctx, logWatchRefused, slog.Any(logKeyError, err))
+		log.ErrorContext(ctx, logWatchRefused, logsafe.Error(logKeyError, err))
 		return err
 	}
 	log.InfoContext(ctx, logWatchStarting, slog.String(logKeyChannel, RevocationChannel))
@@ -181,7 +182,7 @@ func (w RevocationWatcher) Run(ctx context.Context) error {
 			wait, failed = watchRetryFirst, 0
 		}
 		failed++
-		log.WarnContext(ctx, logWatchFailed, slog.Any(logKeyError, err),
+		log.WarnContext(ctx, logWatchFailed, logsafe.Error(logKeyError, err),
 			slog.Int(logKeyFailedAttempts, failed), slog.Duration(logKeyRetryAfter, wait))
 		if w.OnError != nil {
 			w.OnError(err)
@@ -209,7 +210,7 @@ func (w RevocationWatcher) check() error {
 // stopped logs that the watcher stopped with ctx, and returns why.
 func (w RevocationWatcher) stopped(ctx context.Context) error {
 	err := ctx.Err()
-	w.logger().InfoContext(context.WithoutCancel(ctx), logWatchStopped, slog.Any(logKeyReason, err))
+	w.logger().InfoContext(context.WithoutCancel(ctx), logWatchStopped, logsafe.Error(logKeyReason, err))
 	return err
 }
 
