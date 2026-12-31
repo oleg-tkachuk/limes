@@ -31,7 +31,8 @@ func FuzzParse(f *testing.F) {
 		}
 		// What the refusal of raw without its password, or with another
 		// password of the same shape, says too came from elsewhere: the
-		// refusal's own words, or the rest of the URL.
+		// refusal's own words, or the rest of the URL. ErrMalformedEscape's
+		// are named as well: raw without its password may be refused otherwise.
 		// The disguised refusal clears only a part the disguise changed: one
 		// it left as it was would be in a quoted password either way.
 		without := refusal(rest)
@@ -39,7 +40,7 @@ func FuzzParse(f *testing.F) {
 		disguised := refusal(strings.Replace(raw, ":"+password+"@", ":"+masked+"@", 1))
 		for i := 0; i+leakWindow <= len(password); i++ {
 			part := password[i : i+leakWindow]
-			ownWords := strings.Contains(without, part) || (strings.Contains(disguised, part) && !strings.Contains(masked, part))
+			ownWords := strings.Contains(ErrMalformedEscape.Error(), part) || strings.Contains(without, part) || (strings.Contains(disguised, part) && !strings.Contains(masked, part))
 			if strings.Contains(err.Error(), part) && !strings.Contains(rest, part) && !ownWords {
 				t.Fatalf("refusal of %q repeats %q of its password: %v", raw, part, err)
 			}
