@@ -391,7 +391,7 @@ jobs:
   # nobody waits on a daily run. See .github/ci/schedule-health.ts.
   report:
     name: Report the result
-    needs: [release, propose-release]
+    needs: [judge, tag, prepare-candidates, cut-candidates, propose-release]
     if: "!cancelled() && github.ref == 'refs/heads/main'"
     runs-on: ubuntu-26.04
     timeout-minutes: 5
