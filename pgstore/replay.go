@@ -11,6 +11,7 @@ import (
 	"github.com/oleg-tkachuk/limes/dpop"
 
 	"github.com/oleg-tkachuk/limes"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 )
 
 // ReplayCache is a dpop.ReplayCache over PostgreSQL: one table,
@@ -156,7 +157,7 @@ func (c *ReplayCache) Seen(ctx context.Context, e dpop.ReplayEntry) (bool, error
 	}
 	if !recorded && !live {
 		c.log.WarnContext(ctx, "pgstore: replay cache refused a proof: its holder is past its share",
-			slog.String(logKeyHolder, e.Holder), slog.Int(logKeyShare, c.share))
+			logsafe.String(logKeyHolder, e.Holder), slog.Int(logKeyShare, c.share))
 		return false, fmt.Errorf("%w: pgstore: holder %q has %d live proof ids", dpop.ErrReplayQuota, e.Holder, c.share)
 	}
 	return !recorded, nil

@@ -11,6 +11,7 @@ import (
 
 	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/dpop"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 )
 
 // The introspection request's parameters (RFC 7662 §2.1).
@@ -165,7 +166,7 @@ func (h *IntrospectionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		h.refuse(w, r, err)
 		return
 	}
-	log = log.With(slog.String("client", client.ID))
+	log = log.With(logsafe.String("client", client.ID))
 	served := h.served(client)
 	if !h.cfg.AnyAudience && len(served) == 0 {
 		log.WarnContext(r.Context(), "introspection: the client serves no audience; answered inactive")
@@ -175,18 +176,18 @@ func (h *IntrospectionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	got, err := h.introspect(r.Context(), token, served)
 	switch {
 	case errors.Is(err, limes.ErrUnauthenticated):
-		log.WarnContext(r.Context(), "introspection: token inactive", slog.Any("reason", err))
+		log.WarnContext(r.Context(), "introspection: token inactive", logsafe.Error("reason", err))
 		writeJSON(w, http.StatusOK, introspection{Active: false}, log)
 	case errors.Is(err, limes.ErrCopyCountersNotMetered):
 		// A copy whose limits this verifier does not count is no token it
 		// vouches for, as Verify refuses it; answering it active would state
 		// the capability's wider limits as the copy's.
-		log.ErrorContext(r.Context(), "introspection: a copy's limits need a verifier with MeterCopies; answered inactive", slog.Any("reason", err))
+		log.ErrorContext(r.Context(), "introspection: a copy's limits need a verifier with MeterCopies; answered inactive", logsafe.Error("reason", err))
 		writeJSON(w, http.StatusOK, introspection{Active: false}, log)
 	case err != nil:
 		// An outage must not read as a token gone inactive: the gateway
 		// would refuse every request as if every token were revoked.
-		log.ErrorContext(r.Context(), "introspection failed", slog.Any("error", err))
+		log.ErrorContext(r.Context(), "introspection failed", logsafe.Error("error", err))
 		writeError(w, serverFailure(err), log)
 	default:
 		h.answerActive(r.Context(), w, log, got)
@@ -220,7 +221,7 @@ func (h *IntrospectionHandler) answerActive(ctx context.Context, w http.Response
 	c := got.Capability
 	detail, err := caveatsDetail(effectiveCaveats(c.Caveats, got.Copies))
 	if err != nil {
-		log.ErrorContext(ctx, "introspection: encode caveats", slog.String("capability", c.ID.String()), slog.Any("error", err))
+		log.ErrorContext(ctx, "introspection: encode caveats", slog.String("capability", c.ID.String()), logsafe.Error("error", err))
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Code: codeServerError}, log)
 		return
 	}

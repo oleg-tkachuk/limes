@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/oleg-tkachuk/limes"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 )
 
 // lostRaceAttempts is how often a call runs that lost a race to another
@@ -47,7 +48,7 @@ func (s *UsageStore) retryLostRace(ctx context.Context, race lostRace, attempt, 
 			return err
 		}
 		if n == lostRaceAttempts {
-			attrs := append([]any{slog.String(logKeyOp, race.op), slog.Int(logKeyAttempts, n), slog.Any(logKeyError, err)}, race.about...)
+			attrs := append([]any{slog.String(logKeyOp, race.op), slog.Int(logKeyAttempts, n), logsafe.Error(logKeyError, err)}, race.about...)
 			s.log.WarnContext(ctx, "pgstore: gave up on a call that kept losing a race to another committing under its locks", attrs...)
 			return race.gaveUp
 		}

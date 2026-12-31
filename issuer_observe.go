@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"time"
 	"uuid"
+
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 )
 
 // Messages of the issuer's log lines.
@@ -24,10 +26,10 @@ func (i *Issuer) issued(ctx context.Context, op IssuerOperation, start time.Time
 	attrs := []slog.Attr{
 		slog.String(logKeyOperation, string(op)),
 		slog.String(logKeyCapability, c.ID.String()),
-		slog.String(logKeyIssuer, c.Issuer),
-		slog.String(logKeySubject, c.Subject.Subject),
+		logsafe.String(logKeyIssuer, c.Issuer),
+		logsafe.String(logKeySubject, c.Subject.Subject),
 		slog.String(logKeyTenant, c.Subject.TenantID.String()),
-		slog.String(logKeyClient, c.ClientID),
+		logsafe.String(logKeyClient, c.ClientID),
 		timeAttr(logKeyExpiresAt, c.ExpiresAt),
 		slog.Duration(logKeyDuration, elapsed),
 	}

@@ -15,6 +15,7 @@ linters:
     - contextcheck
     - errorlint
     - exhaustive
+    - forbidigo
     - gocritic
     - gosec
     - nilerr
@@ -24,6 +25,13 @@ linters:
     exhaustive:
       # A default: arm states what the unlisted cases do.
       default-signifies-exhaustive: true
+    forbidigo:
+      forbid:
+        # An error's text can quote what a request or a token holds, and a
+        # line break in it forges a log line under a handler that does not
+        # escape one.
+        - pattern: ^slog\.Any$
+          msg: log an error with logsafe.Error, which escapes its line breaks
     govet:
       enable-all: true
       disable:
@@ -37,4 +45,4 @@ linters:
     rules:
       # Tests build fixtures with fixed seeds and write files on purpose.
       - path: _test\.go
-        linters: [gosec]
+        linters: [gosec, forbidigo]

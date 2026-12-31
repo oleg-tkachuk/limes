@@ -19,6 +19,7 @@ import (
 	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/internal/errs"
 	"github.com/oleg-tkachuk/limes/internal/httpsurl"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 	"github.com/oleg-tkachuk/limes/jwks"
 )
 
@@ -134,7 +135,7 @@ func newRemote(ctx context.Context, cfg RemoteKeysConfig, now func() time.Time) 
 	log := cfg.Logger
 	u, err := parseKeysURL(cfg.URL)
 	if err != nil {
-		log.WarnContext(ctx, "jwtverify: refused the identity provider's JWKS URL", slog.Any("error", err))
+		log.WarnContext(ctx, "jwtverify: refused the identity provider's JWKS URL", logsafe.Error("error", err))
 		return nil, err
 	}
 	client := httpsurl.SameOrigin(cfg.Client)
@@ -249,11 +250,11 @@ func (r *remote) fetchFailed(ctx context.Context, err error) {
 	r.failed(err)
 	fetchedAt := r.lastFetched()
 	if fetchedAt.IsZero() {
-		r.log.WarnContext(ctx, "jwtverify: fetching the identity provider's keys failed; none held", slog.Any("error", err))
+		r.log.WarnContext(ctx, "jwtverify: fetching the identity provider's keys failed; none held", logsafe.Error("error", err))
 		return
 	}
 	r.log.WarnContext(ctx, "jwtverify: fetching the identity provider's keys failed; serving the last set fetched",
-		slog.Time("fetched_at", fetchedAt), slog.Time("served_until", fetchedAt.Add(r.cfg.MaxStale)), slog.Any("error", err))
+		slog.Time("fetched_at", fetchedAt), slog.Time("served_until", fetchedAt.Add(r.cfg.MaxStale)), logsafe.Error("error", err))
 }
 
 // lastFetched is when a set was last fetched and read, zero for never.
@@ -382,7 +383,7 @@ func (r *remote) runFetch(ctx context.Context, reason string) error {
 	err := r.ctrl.Refresh(fetchCtx, r.url)
 	if err != nil {
 		r.failed(err)
-		r.log.WarnContext(fetchCtx, "jwtverify: fetching the identity provider's keys failed", slog.String("reason", reason), slog.Any("error", err))
+		r.log.WarnContext(fetchCtx, "jwtverify: fetching the identity provider's keys failed", slog.String("reason", reason), logsafe.Error("error", err))
 	}
 	return err
 }

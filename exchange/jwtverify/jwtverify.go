@@ -124,7 +124,7 @@ func (k *KeySource) Block(kids ...string) {
 		k.blocked[kid] = struct{}{}
 	}
 	k.mu.Unlock()
-	k.log.Warn("jwtverify: kids blocked", slog.Any(logKeyKIDs, kids))
+	k.log.Warn("jwtverify: kids blocked", slog.Any(logKeyKIDs, kids)) //nolint:forbidigo // the host's own list
 }
 
 // Unblock gives back kids Block refused: each is served again as the key
@@ -135,7 +135,7 @@ func (k *KeySource) Unblock(kids ...string) {
 		delete(k.blocked, kid)
 	}
 	k.mu.Unlock()
-	k.log.Info("jwtverify: kids unblocked", slog.Any(logKeyKIDs, kids))
+	k.log.Info("jwtverify: kids unblocked", slog.Any(logKeyKIDs, kids)) //nolint:forbidigo // the host's own list
 }
 
 // isBlocked reports whether Block refused kid.

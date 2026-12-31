@@ -256,7 +256,7 @@ func (r *Remote) Block(kids ...string) {
 		r.blocked[kid] = struct{}{}
 	}
 	r.mu.Unlock()
-	r.cfg.Logger.Warn("jwks: kids blocked", slog.Any(logKeyKIDs, kids), slog.String(logKeyEndpoint, r.endpoint))
+	r.cfg.Logger.Warn("jwks: kids blocked", slog.Any(logKeyKIDs, kids), slog.String(logKeyEndpoint, r.endpoint)) //nolint:forbidigo // the host's own list
 }
 
 // Unblock gives back kids Block refused: each is served again as the key
@@ -267,7 +267,7 @@ func (r *Remote) Unblock(kids ...string) {
 		delete(r.blocked, kid)
 	}
 	r.mu.Unlock()
-	r.cfg.Logger.Info("jwks: kids unblocked", slog.Any(logKeyKIDs, kids), slog.String(logKeyEndpoint, r.endpoint))
+	r.cfg.Logger.Info("jwks: kids unblocked", slog.Any(logKeyKIDs, kids), slog.String(logKeyEndpoint, r.endpoint)) //nolint:forbidigo // the host's own list
 }
 
 // isBlocked reports whether Block refused kid.
@@ -303,7 +303,7 @@ func (r *Remote) Refresh(ctx context.Context) error {
 	err := r.lastErr
 	r.mu.RUnlock()
 	if err != nil {
-		r.cfg.Logger.ErrorContext(ctx, "jwks: refresh failed", slog.String(logKeyEndpoint, r.endpoint), slog.Any(logKeyError, err))
+		r.cfg.Logger.ErrorContext(ctx, "jwks: refresh failed", slog.String(logKeyEndpoint, r.endpoint), logsafe.Error(logKeyError, err))
 		return errs.Errorf("%w: %s: %w", ErrUnavailable, r.endpoint, err)
 	}
 	r.cfg.Logger.InfoContext(ctx, "jwks: key set refreshed", slog.String(logKeyEndpoint, r.endpoint))
@@ -464,11 +464,11 @@ func (r *Remote) logFetch(ctx context.Context, out fetchOutcome, err error) {
 			slog.Int(logKeyKeyCount, out.keys), slog.Bool(logKeyNotModified, out.notModified), slog.Duration(logKeyFreshFor, out.freshFor))
 	case out.held:
 		r.cfg.Logger.WarnContext(ctx, "jwks: key set fetch failed; serving the held set until it is MaxStale old", endpoint,
-			slog.Any(logKeyError, err), slog.Int(logKeyKeyCount, out.keys), slog.Duration(logKeyHeldAge, out.heldAge),
+			logsafe.Error(logKeyError, err), slog.Int(logKeyKeyCount, out.keys), slog.Duration(logKeyHeldAge, out.heldAge),
 			slog.Duration(logKeyMaxStale, r.cfg.MaxStale), slog.Duration(logKeyRetryAfter, r.cfg.MinRefreshInterval))
 	default:
 		r.cfg.Logger.ErrorContext(ctx, "jwks: key set fetch failed with no set to serve; refusing tokens until a fetch succeeds", endpoint,
-			slog.Any(logKeyError, err), slog.Duration(logKeyRetryAfter, r.cfg.MinRefreshInterval))
+			logsafe.Error(logKeyError, err), slog.Duration(logKeyRetryAfter, r.cfg.MinRefreshInterval))
 	}
 }
 

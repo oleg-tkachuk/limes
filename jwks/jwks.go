@@ -24,6 +24,7 @@ import (
 	"github.com/oleg-tkachuk/limes/internal/errs"
 	"github.com/oleg-tkachuk/limes/internal/httpx"
 	"github.com/oleg-tkachuk/limes/internal/jose"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 )
 
 // document is the on-the-wire shape served at the issuer's JWKS
@@ -319,7 +320,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	keys := h.keys()
 	doc, err := MarshalAlgorithms(keys, h.servedAlgorithms(r.Context(), keys))
 	if err != nil {
-		h.log.ErrorContext(r.Context(), "jwks: the key set cannot be served", slog.Any("error", err))
+		h.log.ErrorContext(r.Context(), "jwks: the key set cannot be served", logsafe.Error("error", err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}

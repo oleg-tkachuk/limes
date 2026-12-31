@@ -3,7 +3,10 @@ package exchange
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -77,5 +80,65 @@ func TestExchangeLogsEveryOutcome(t *testing.T) {
 		if level, msg := logs.last(); level != tc.level || msg != tc.msg {
 			t.Errorf("%s logged %s %q, want %s %q", name, level, msg, tc.level, tc.msg)
 		}
+	}
+}
+
+// rawLines is a handler that escapes nothing: a host's own can be one.
+type rawLines struct {
+	buf   *strings.Builder
+	attrs []slog.Attr
+}
+
+func (h rawLines) Enabled(context.Context, slog.Level) bool { return true }
+func (h rawLines) Handle(_ context.Context, rec slog.Record) error {
+	h.buf.WriteString(rec.Message)
+	write := func(a slog.Attr) bool {
+		fmt.Fprintf(h.buf, " %s=%v", a.Key, a.Value.Any())
+		return true
+	}
+	for _, a := range h.attrs {
+		write(a)
+	}
+	rec.Attrs(write)
+	h.buf.WriteByte('\n')
+	return nil
+}
+func (h rawLines) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return rawLines{buf: h.buf, attrs: append(slices.Clone(h.attrs), attrs...)}
+}
+func (h rawLines) WithGroup(string) slog.Handler { return h }
+
+// forged is text that adds a log line under a handler that escapes nothing.
+const forged = "x\r\nlevel=ERROR"
+
+// forgingSubjects answers every token with the subject and error it holds.
+type forgingSubjects struct {
+	subject Subject
+	err     error
+}
+
+func (s forgingSubjects) VerifySubject(context.Context, string) (Subject, error) {
+	return s.subject, s.err
+}
+
+// Neither the subject a token names nor the text of a verifier's error can
+// break the line a refused exchange logs in two.
+func TestRefusedExchangeLogsOneLine(t *testing.T) {
+	for name, subjects := range map[string]forgingSubjects{
+		"subject": {subject: Subject{Issuer: forged, Subject: forged}},
+		"error":   {err: errors.New(forged)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, fixtureConfig{})
+			var buf strings.Builder
+			f.ex.cfg.Subjects, f.ex.cfg.Logger = subjects, slog.New(rawLines{buf: &buf})
+			if _, err := f.ex.Exchange(t.Context(), request("token")); err == nil {
+				t.Fatal("exchanged")
+			}
+			line, found := strings.CutSuffix(buf.String(), "\n")
+			if !found || strings.ContainsAny(line, "\r\n") || !strings.Contains(line, `x\r\nlevel=ERROR`) {
+				t.Errorf("logged %q, want one line with the break escaped", buf.String())
+			}
+		})
 	}
 }

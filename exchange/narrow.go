@@ -12,6 +12,7 @@ import (
 	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/dpop"
 	"github.com/oleg-tkachuk/limes/internal/errs"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 )
 
 // NarrowRequest is an exchange of a capability for a narrower one, for a
@@ -88,7 +89,7 @@ var errNoNarrowing = fmt.Errorf("%w: this exchange narrows no capabilities", Err
 func (e *Exchanger) Narrow(ctx context.Context, req NarrowRequest) (Result, error) {
 	res, parent, err := e.narrow(ctx, req)
 	err = serverError(err)
-	log := e.cfg.Logger.With(slog.String("client", req.Client.ID))
+	log := e.cfg.Logger.With(logsafe.String("client", req.Client.ID))
 	if parent.ID != uuid.Nil() {
 		log = log.With(slog.String("parent", parent.ID.String()))
 	}
@@ -97,12 +98,12 @@ func (e *Exchanger) Narrow(ctx context.Context, req NarrowRequest) (Result, erro
 		if !isRefusal(err) {
 			level = slog.LevelError
 		}
-		log.Log(ctx, level, "narrowing refused", slog.Any("error", err))
+		log.Log(ctx, level, "narrowing refused", logsafe.Error("error", err))
 		return Result{}, err
 	}
 	log.InfoContext(ctx, "narrowing granted",
 		slog.String("capability", res.Capability.ID.String()),
-		slog.Any("audience", res.Capability.Audience),
+		slog.Any("audience", res.Capability.Audience), //nolint:forbidigo // the audiences the policy granted
 		slog.String("token_type", res.TokenType),
 		slog.Time("expires_at", res.Capability.ExpiresAt))
 	return res, nil
