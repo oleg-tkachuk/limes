@@ -3,24 +3,18 @@
 //
 // A release commit is one commit on the release branch, cut from main: its
 // parent is the plan's base, the commit whose history the plan counted. A
-// commit that reached main after the base, and that a module's rules
-// release, is in the code the merge of that pull request tags, but not in
-// the versions the plan wrote: a breaking change after a plan of a patch
-// would be tagged as the patch. Such a commit stales the plan when its
-// module is in the plan, or when it makes a module the plan leaves out due
-// by the policy. Commits no rules release — documentation, chores, the
-// release commits themselves — stale nothing, and neither does a commit
-// below the policy's thresholds for a module left out: the next plan counts
-// it.
+// commit that reached main after the base, and that the rules of a module in
+// the plan release, is in the code the merge of that pull request tags, but
+// not in the versions the plan wrote: a breaking change after a plan of a
+// patch would be tagged as the patch. Such a commit stales the plan. One
+// that releases only modules the plan leaves out does not: none of them is
+// tagged, and the next plan counts it.
 
 import { changelogPath } from "../changelog.ts";
 import { code } from "./actions.ts";
 import { changedPaths, git, lines } from "./git.ts";
 import { releasedModules, selectModule, type ReleaseCommits } from "./modules.ts";
-import { isDue, pendingCommits, releasingCommits, type Pending, type Policy } from "./release-policy.ts";
-
-// RELEASE_BRANCH is the branch the release pull request is proposed from.
-export const RELEASE_BRANCH = "release/next";
+import { releasingCommits, type Pending } from "./release-policy.ts";
 
 // SHORT_SHA is how many characters of a commit id a message prints.
 export const SHORT_SHA = 7;
@@ -64,11 +58,10 @@ export async function planBaseOf(release: string, head: string, root: string): P
   return { base };
 }
 
-// Staled is a module whose release the commits after a plan's base change:
-// one in the plan, or one they make due.
+// Staled is a module of a plan whose release the commits after its base
+// change.
 export interface Staled {
   module: string;
-  planned: boolean;
   commits: Pending[];
 }
 
@@ -81,7 +74,6 @@ export interface Staleness {
   base: string;
   head: string;
   commits: ReleaseCommits;
-  policy: Policy;
 }
 
 // plannedModules is every module whose changelog the release commit
@@ -91,26 +83,17 @@ export async function plannedModules(root: string, base: string, release: string
   return releasedModules(root).filter((name) => changed.has(changelogPath(selectModule(root, name))));
 }
 
-// staleModules is every module the commits from base to head stale the
-// plan of, in the module table's order; none when head is the base.
+// staleModules is every module of the plan that the commits from base to head
+// release, in the module table's order; none when head is the base.
 export async function staleModules(s: Staleness): Promise<Staled[]> {
   if ((await git(["rev-parse", s.base], s.root)).trim() === (await git(["rev-parse", s.head], s.root)).trim()) {
     return [];
   }
-  const planned = await plannedModules(s.root, s.base, s.release);
   const staled: Staled[] = [];
-  for (const name of releasedModules(s.root)) {
-    const module = selectModule(s.root, name);
-    const since = await releasingCommits(module, `${s.base}..${s.head}`, s.commits, s.root);
-    if (since.length === 0) {
-      continue;
-    }
-    if (planned.includes(name)) {
-      staled.push({ module: name, planned: true, commits: since });
-      continue;
-    }
-    if (isDue(await pendingCommits(module, s.head, s.commits, s.root), s.policy).due) {
-      staled.push({ module: name, planned: false, commits: since });
+  for (const name of await plannedModules(s.root, s.base, s.release)) {
+    const since = await releasingCommits(selectModule(s.root, name), `${s.base}..${s.head}`, s.commits, s.root);
+    if (since.length > 0) {
+      staled.push({ module: name, commits: since });
     }
   }
   return staled;
@@ -120,7 +103,7 @@ export async function staleModules(s: Staleness): Promise<Staled[]> {
 // subject a code span: a commit's author wrote it.
 export function staleLines(staled: readonly Staled[]): string[] {
   return staled.flatMap((s) =>
-    s.commits.map((c) => `- ${code(short(c.hash))} ${code(c.subject)} — releases ${s.module} (${c.level}), ${s.planned ? "which the plan releases" : "which the plan leaves out and it makes due"}`),
+    s.commits.map((c) => `- ${code(short(c.hash))} ${code(c.subject)} — releases ${s.module} (${c.level})`),
   );
 }
 

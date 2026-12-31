@@ -1,6 +1,7 @@
 # ADR-0016: Every module released from one release commit
 
-**Status:** Accepted, amended on 2026-11-03, 2026-11-05 and 2026-11-06 (below)
+**Status:** Accepted, amended on 2026-11-03, 2026-11-05, 2026-11-06 and
+2026-12-31 (below)
 **Date:** 2026-10-31
 **Deciders:** Oleg Tkachuk
 
@@ -187,3 +188,20 @@ it:
    tag: the release commit's parent against the merge's first parent. A
    stale one tags nothing and fails the run naming the commits and the
    versions; the release merge is reverted, and the next plan counts them.
+
+## Amendment, 2026-12-31: Stale plans, held once
+
+Layer 1 above took a workflow on every push to main, a script that judged
+the plan with the release's own analyzer, a comment, and a draft that three
+scripts set and read, and that meant two things, a major and a stale plan.
+
+`merge-green.ts` now asks one question before it merges the release pull
+request: does main hold a change of code past the commit it was cut from? If
+so it does not merge, and the release run after that push makes the plan
+again, whose CI run asks once more. The question is coarser: a test changed
+since holds the plan too, for one more CI cycle. `release-stale.yaml` and
+`release-stale.ts` are gone, and a draft means a major alone.
+
+Layer 2 stays, for a merge by hand and for a commit that lands as the merge
+does. It judges the modules the plan releases alone: one the plan leaves out
+is not tagged, so a commit that makes it due makes no version wrong.

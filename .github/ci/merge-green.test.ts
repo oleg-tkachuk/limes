@@ -3,6 +3,7 @@ import { beforeEach, describe, test } from "node:test";
 
 import type { PullRequest } from "./lib/github.ts";
 import { PULL_REQUEST_TITLE, RUNNING, changed, fakeData, fakeGitHub, prRun, type FakeData } from "./lib/fake-github.ts";
+import { RELEASE_BRANCH } from "./merge-policy.ts";
 import { mergeGreen, pullRequestNumbers, unpassed } from "./merge-green.ts";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -98,6 +99,30 @@ describe("mergeGreen", () => {
 
   test("a merge GitHub refuses is reported and the run goes on", async () => {
     data.mergeFails.add(PR);
+    assert.equal(await run({}, ["verifier.go"]), true);
+  });
+
+  // The release pull request merges only while main holds no code its plan
+  // never counted.
+  const plans: [string, boolean, string[]][] = [
+    ["main still at the plan's base", true, []],
+    ["documentation merged since", true, ["README.md", "docs/guide.md"]],
+    ["code merged since", false, ["README.md", "pgstore/store.go"]],
+    ["code renamed to documentation since", false, ["store.go>store.md"]],
+    ["as many files since as the compare API lists", false, Array.from({ length: 300 }, (_, i) => `f${i + 1}.md`)],
+  ];
+  for (const [name, want, since] of plans) {
+    test(`the release pull request, ${name}`, async () => {
+      data.pullsFrom.set(RELEASE_BRANCH, PR);
+      data.behindBy["main"] = 1;
+      data.files["main"] = changed(...since);
+      assert.equal(await run({}, ["CHANGELOG.md"]), want);
+      assert.ok(data.calls.includes(`compare ${SHA}...main`), data.calls.join("; "));
+    });
+  }
+
+  test("another pull request merges whatever main holds since", async () => {
+    data.pullsFrom.set(RELEASE_BRANCH, PR + 1);
     assert.equal(await run({}, ["verifier.go"]), true);
   });
 

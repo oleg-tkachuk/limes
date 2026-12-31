@@ -12,6 +12,9 @@ import { changesBeyondRequirements } from "./lib/gomod.ts";
 // BASE_BRANCH is the branch the automation merges into.
 export const BASE_BRANCH = "main";
 
+// RELEASE_BRANCH is the branch the release pull request is proposed from.
+export const RELEASE_BRANCH = "release/next";
+
 // PUSH_PERMISSIONS are the repository permissions that can push a branch, as
 // the collaborator permission API names them (maintain reads as write there).
 const PUSH_PERMISSIONS: readonly string[] = ["admin", "write"];
