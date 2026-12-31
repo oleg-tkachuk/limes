@@ -217,8 +217,9 @@ held by the scripts alone, while the app is held by GitHub too. Make it once:
    requests (read and write) and Actions (read).
 2. Install it on this repository alone, and add it to no ruleset's bypass
    list.
-3. Generate a private key and store it, with the app's client ID, in the
-   `automerge` environment, leaving no copy behind:
+3. Generate a private key (Credentials → Key pairs → New key in the app's
+   settings) and store it, with the app's client ID, in the `automerge`
+   environment, leaving no copy behind:
 
 ```bash
 gh variable set AUTOMERGE_APP_CLIENT_ID --repo oleg-tkachuk/limes --env automerge --body <client ID>
