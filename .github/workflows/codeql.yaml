@@ -85,3 +85,35 @@ jobs:
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}
+
+  # Opens an issue when a run on main fails, and closes it once one passes:
+  # nobody waits on this workflow. See .github/ci/schedule-health.ts.
+  report:
+    name: Report the result
+    needs: [analyze]
+    if: "!cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'push'"
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write # the issue that says this workflow fails
+    steps:
+      - name: Check out the scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/ci
+            .github/actions
+
+      - name: Set up the CI scripts
+        uses: ./.github/actions/setup-ci
+
+      - name: Report the result
+        env:
+          ISSUES_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.workflow }}
+          NEEDS: ${{ toJSON(needs) }}
+          HEAD_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node .github/ci/schedule-health.ts
