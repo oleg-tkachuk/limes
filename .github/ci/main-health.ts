@@ -9,7 +9,7 @@
 // failed opens an issue titled RED_ISSUE, or comments on the
 // one still open, so a broken main is seen, not only read in a log; while it
 // is red, merge-green merges nothing. A run that passed closes that issue and
-// merges, through GH_TOKEN (AUTOMERGE_TOKEN), each open pull request whose
+// merges, through GH_TOKEN (auto-merge.yaml), each open pull request whose
 // own CI run into main passed at its head: the ones the red main held back
 // (merge-green.ts). A run
 // that ended otherwise — cancelled, skipped — says nothing about main.
@@ -73,7 +73,7 @@ async function main(): Promise<void> {
   const conclusion = await requiredConclusion(issues, { id: runId, conclusion: requireEnv("CONCLUSION") });
   const run: Run = { conclusion, headSha: requireEnv("HEAD_SHA"), url: requireEnv("RUN_URL") };
   const state = await reportHealth(issues, run);
-  await mergeWhenGreen(state, optionalEnv("GH_TOKEN"), (token) => mergeWaiting(gitHubFor(token, repository)));
+  await mergeWhenGreen(state, optionalEnv("GH_TOKEN"), (token) => mergeWaiting(gitHubFor(token, repository), optionalEnv("AUTOMERGE_APP")));
 }
 
 // runIdFrom reads a run id, refusing what is no positive integer.
@@ -92,7 +92,7 @@ export async function mergeWhenGreen(state: State, token: string | undefined, me
     return;
   }
   if (token === undefined) {
-    warning("AUTOMERGE_TOKEN is not set; nothing merged (see auto-merge.yaml)");
+    warning("neither the GitHub App nor AUTOMERGE_TOKEN is set up; nothing merged (see auto-merge.yaml)");
     return;
   }
   await merge(token);
