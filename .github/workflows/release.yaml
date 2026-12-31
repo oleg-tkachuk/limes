@@ -67,8 +67,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Tag and publish the release
+  # Which commit is released, and whether it may be. Release tooling runs
+  # here and in the candidates job, which hold no secret; the jobs that hold
+  # the deploy key install none of it, so no package of it is ever beside the
+  # key. Each of them checks out the commit this job names.
+  judge:
+    name: Judge the commit
     # Only CI's own dispatch, sent with its GITHUB_TOKEN. This is a filter,
     # not the control: any write token can send a repository_dispatch, and the
     # payload is the sender's to write. The control is the step below, which
@@ -80,24 +84,20 @@ jobs:
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-26.04
     timeout-minutes: 10
-    # RELEASE_DEPLOY_KEY lives in this environment, which only main may deploy
-    # to (repo-settings.ts): no other branch's copy of a workflow can read it.
-    environment: release
     permissions:
-      contents: write # the API publishes the release; the deploy key pushes the tag
+      contents: read
       actions: read # the dispatching CI run and its jobs
     outputs:
       # true once the run found its commit releasable; the next release is
       # then proposed.
       releasable: ${{ steps.catchup.outputs.release }}
+      commit: ${{ steps.catchup.outputs.commit }}
     steps:
-      # No credentials kept: every tag is pushed over SSH with the deploy key,
-      # and main is fetched from a public repository.
+      # No credentials kept: main is fetched from a public repository.
       #
       # Deliberately no `ref:`. A repository_dispatch run checks out the head
-      # of the default branch, which is a BRANCH — and semantic-release has to
-      # be on one of its configured release branches to release at all. The
-      # dispatched sha is printed below instead.
+      # of the default branch, which the steps below hold against the
+      # dispatched sha.
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,10 +105,9 @@ jobs:
           # The tags, and the commits they and the changelogs are read from.
           fetch-depth: 0
 
-      # Node, the CI scripts and the semantic-release that
-      # .github/release/package-lock.json pins, with no dependency cache —
-      # this job holds a write token, and a cache another run wrote is not
-      # something to restore into it — and no package's install script.
+      # Node, the CI scripts and the commit analyzer that
+      # .github/release/package-lock.json pins, with no dependency cache and
+      # no package's install script.
       - name: Set up the CI scripts
         uses: ./.github/actions/setup-ci
         with:
@@ -155,10 +154,8 @@ jobs:
           SHA: ${{ github.event.client_payload.sha || github.sha }}
         run: node .github/ci/release-head.ts check "$SHA"
 
-      # semantic-release publishes nothing from a branch behind its remote,
-      # and says so with exit 0: whatever landed on main since the checkout
-      # is caught up with now, and the decision made again against it. See
-      # .github/ci/release-head.ts.
+      # Whatever landed on main since the checkout is caught up with now, and
+      # the decision made again against it. See .github/ci/release-head.ts.
       - name: Catch up with main
         id: catchup
         if: steps.head.outputs.release == 'true'
@@ -166,52 +163,158 @@ jobs:
           SHA: ${{ github.event.client_payload.sha || github.sha }}
         run: node .github/ci/release-head.ts catch-up "$SHA"
 
-      # The releases a merged release pull request planned, each tagged on
-      # the commit that merged it with the deploy key, published with its
-      # changelog entry as its notes, and the Go proxy told of it; a nested
-      # module no tag names yet has its release line started first. A plan
-      # merged after a commit it did not count tags nothing and fails the
-      # run. See .github/ci/release-tag.ts.
+      # A plan merged after a commit it did not count tags nothing and fails
+      # the run. See .github/ci/release-tag.ts.
+      - name: Refuse a stale plan
+        if: steps.catchup.outputs.release == 'true' && (inputs.channel || 'release') == 'release'
+        run: node .github/ci/release-tag.ts check
+
+  # The releases a merged release pull request planned, each tagged on the
+  # commit that merged it with the deploy key, published with its changelog
+  # entry as its notes, and the Go proxy told of it; a nested module no tag
+  # names yet has its release line started first. See
+  # .github/ci/release-tag.ts.
+  tag:
+    name: Tag the planned releases
+    needs: judge
+    if: needs.judge.outputs.releasable == 'true' && (inputs.channel || 'release') == 'release'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    # RELEASE_DEPLOY_KEY lives in this environment, which only main may deploy
+    # to (repo-settings.ts): no other branch's copy of a workflow can read it.
+    environment: release
+    permissions:
+      contents: write # the API publishes the release; the deploy key pushes the tag
+    outputs:
+      follow-candidate: ${{ steps.tag.outputs.follow-candidate }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The tags, and the commits they and the changelogs are read from.
+          fetch-depth: 0
+
+      # The run's own commit is checked out, and moved on only along main: a
+      # commit that is no descendant of it on main fails the job.
+      - name: Move to the commit judged
+        env:
+          COMMIT: ${{ needs.judge.outputs.commit }}
+        run: |
+          git merge-base --is-ancestor "$COMMIT" origin/main
+          git merge --quiet --ff-only "$COMMIT"
+
+      # Without the release tooling, and no dependency cache: this job holds
+      # the deploy key.
+      - name: Set up the CI scripts
+        uses: ./.github/actions/setup-ci
+
       - name: Tag the planned releases
         id: tag
-        if: steps.catchup.outputs.release == 'true' && (inputs.channel || 'release') == 'release'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # The deploy key every tag is pushed with: the one actor the
           # release-tag-creation ruleset lets create a release tag
           # (.github/ci/lib/deploy-key.ts, repo-settings.ts).
           RELEASE_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
-        run: node .github/ci/release-tag.ts
+        run: node .github/ci/release-tag.ts tag
 
-      # A release candidate of each module asked for, from main's head: the
-      # notes of a semantic-release dry run, which logs every commit message
-      # it reads while this step holds a write token, so no line of that log
-      # may act as a workflow command. See .github/ci/release.ts.
-      - name: Cut the release candidates
-        id: candidates
-        if: steps.catchup.outputs.release == 'true' && inputs.channel == 'prerelease'
+  # The release candidates asked for by hand, or, while limes's 1.0 is a line
+  # of candidates, the one that follows each release of limes: Go orders every
+  # v1.0.0-rc.N above every 0.x, so a build requiring a candidate would never
+  # get the release's fixes otherwise. Their notes come from a
+  # semantic-release dry run; the job after this one cuts them. See
+  # .github/ci/release.ts.
+  prepare-candidates:
+    name: Prepare the release candidates
+    needs: [judge, tag]
+    if: >-
+      !cancelled() && needs.judge.result == 'success' && needs.judge.outputs.releasable == 'true' &&
+      needs.judge.outputs.commit == github.sha &&
+      (inputs.channel == 'prerelease' || needs.tag.outputs.follow-candidate == 'true')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      any: ${{ steps.prepare.outputs.any }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Every tag, those the job before pushed among them.
+          fetch-depth: 0
+
+      - name: Move to the commit judged
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
-          CHANNEL: ${{ inputs.channel }}
+          COMMIT: ${{ needs.judge.outputs.commit }}
+        run: |
+          git merge-base --is-ancestor "$COMMIT" origin/main
+          git merge --quiet --ff-only "$COMMIT"
+
+      - name: Set up the CI scripts
+        uses: ./.github/actions/setup-ci
+        with:
+          release-tooling: true
+
+      - name: Prepare the release candidates
+        id: prepare
+        env:
+          CHANNEL: prerelease
           MODULE: ${{ inputs.module || 'all' }}
           MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
           NEXT_MAJOR: ${{ inputs.next_major || false }}
-        run: node .github/ci/release.ts
+          FOLLOW_RELEASE: ${{ needs.tag.outputs.follow-candidate }}
+        run: node .github/ci/release.ts prepare "$RUNNER_TEMP/candidates.json"
 
-      # While limes's 1.0 is a line of candidates, each release of limes is
-      # followed by the next one, from main's head: Go orders every
-      # v1.0.0-rc.N above every 0.x, so a build requiring a candidate would
-      # never get the release's fixes otherwise. See .github/ci/release-tag.ts.
-      - name: Cut the next candidate of 1.0 after a release of limes
-        id: follow
-        if: steps.tag.outputs.follow-candidate == 'true'
+      - name: Hand them to the job that cuts them
+        if: steps.prepare.outputs.any == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidates
+          path: ${{ runner.temp }}/candidates.json
+          if-no-files-found: error
+          retention-days: 7
+
+  cut-candidates:
+    name: Cut the release candidates
+    needs: [judge, prepare-candidates]
+    if: "!cancelled() && needs.judge.outputs.commit == github.sha && needs.prepare-candidates.result == 'success' && needs.prepare-candidates.outputs.any == 'true'"
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    # As the tag job: the deploy key, and no release tooling beside it.
+    environment: release
+    permissions:
+      contents: write # the API publishes the prerelease; the deploy key pushes the tag
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Move to the commit judged
+        env:
+          COMMIT: ${{ needs.judge.outputs.commit }}
+        run: |
+          git merge-base --is-ancestor "$COMMIT" origin/main
+          git merge --quiet --ff-only "$COMMIT"
+
+      - name: Set up the CI scripts
+        uses: ./.github/actions/setup-ci
+
+      - name: Take the prepared candidates
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidates
+          path: ${{ runner.temp }}/candidates
+
+      - name: Cut the release candidates
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
-          CHANNEL: prerelease
-          FOLLOW_RELEASE: "true"
-        run: node .github/ci/release.ts
+        run: node .github/ci/release.ts publish "$RUNNER_TEMP/candidates/candidates.json"
 
   # After the tags, the next release pull request: one commit raising each
   # nested module's requirement of limes and adding each changelog entry,
@@ -225,8 +328,8 @@ jobs:
   # does nothing. See .github/ci/release-plan.ts.
   propose-release:
     name: Propose the next release
-    needs: release
-    if: needs.release.outputs.releasable == 'true' && (inputs.channel || 'release') == 'release'
+    needs: [judge, tag]
+    if: needs.judge.outputs.releasable == 'true' && (inputs.channel || 'release') == 'release'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     # The app's key lives in this environment, which only main may deploy
