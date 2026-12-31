@@ -15,19 +15,24 @@ export const POLICY_FILE = ".github/release/release-policy.json";
 export const Level = { Major: "major", Minor: "minor", Patch: "patch" } as const;
 export type Level = (typeof Level)[keyof typeof Level];
 
-// Policy is the release policy: the counts that make a module due, and the
-// commit types that make it due at once.
+// Policy is the release policy: the counts that make a module due, the days
+// its oldest pending commit may wait, and the commit types that make it due
+// at once.
 export interface Policy {
   minorCommits: number;
   patchCommits: number;
+  maxAgeDays: number;
   immediateTypes: string[];
 }
+
+// THRESHOLDS are the policy's numbers, each a positive whole one.
+const THRESHOLDS = ["minorCommits", "patchCommits", "maxAgeDays"] as const;
 
 // loadPolicy reads the policy of the checkout at root, refusing one whose
 // thresholds are not positive whole numbers.
 export function loadPolicy(root: string): Policy {
   const raw = JSON.parse(readFileSync(join(root, POLICY_FILE), "utf8")) as Partial<Policy>;
-  for (const key of ["minorCommits", "patchCommits"] as const) {
+  for (const key of THRESHOLDS) {
     const value = raw[key];
     if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
       throw new Error(`${POLICY_FILE}: ${key} is not a positive whole number`);
@@ -36,7 +41,12 @@ export function loadPolicy(root: string): Policy {
   if (!Array.isArray(raw.immediateTypes) || !raw.immediateTypes.every((t) => typeof t === "string")) {
     throw new Error(`${POLICY_FILE}: immediateTypes is not a list of commit types`);
   }
-  return { minorCommits: raw.minorCommits as number, patchCommits: raw.patchCommits as number, immediateTypes: raw.immediateTypes };
+  return {
+    minorCommits: raw.minorCommits as number,
+    patchCommits: raw.patchCommits as number,
+    maxAgeDays: raw.maxAgeDays as number,
+    immediateTypes: raw.immediateTypes,
+  };
 }
 
 // Pending is one commit since the module's last release that its rules
@@ -47,6 +57,8 @@ export interface Pending {
   type: string;
   breaking: boolean;
   level: Level;
+  // date is the day it was committed, YYYY-MM-DD.
+  date: string;
 }
 
 // SUBJECT_TYPE is a Conventional Commits subject's type.
@@ -103,27 +115,43 @@ async function pendingOf(hash: string, scope: ReturnType<NonNullable<Module["tab
   if (!commits.touches(commits.changedPaths(cwd, hash), scope.scope)) {
     return undefined;
   }
-  const message = await git(["log", "-1", "--format=%B", hash], cwd);
+  const [date = "", ...body] = (await git(["log", "-1", "--date=short", "--format=%cd%n%B", hash], cwd)).split("\n");
+  const message = body.join("\n");
   const level = await commits.releaseType(scope.analyzer, hash, message);
   if (level === null || level === undefined) {
     return undefined;
   }
   const subject = message.split("\n")[0] ?? "";
-  return { hash, subject, type: typeOf(subject), breaking: messageMarksBreaking(message), level: level as Level };
+  return { hash, subject, type: typeOf(subject), breaking: messageMarksBreaking(message), level: level as Level, date };
 }
 
-// Verdict is whether a module is due, and why.
+// SECURITY_SUFFIX ends the subject of a Renovate update that closes an
+// advisory, whose type is build like any other's.
+const SECURITY_SUFFIX = /\[security\]\s*$/i;
+
+// MS_PER_DAY is a day in milliseconds.
+const MS_PER_DAY = 86_400_000;
+
+// daysWaited is how many days before today the oldest of pending was
+// committed.
+function daysWaited(pending: readonly Pending[], today: string): number {
+  const oldest = Math.min(...pending.map((p) => Date.parse(p.date)));
+  return Math.floor((Date.parse(today) - oldest) / MS_PER_DAY);
+}
+
+// Due is whether a module is due, and why.
 export interface Due {
   due: boolean;
   reason: string;
 }
 
 // isDue applies the policy to the pending commits: due at once for a
-// breaking change or an immediate type, else once the commits cutting a
-// minor, or those cutting a patch, reach their threshold. A commit cutting a
-// major is breaking.
-export function isDue(pending: readonly Pending[], policy: Policy): Due {
-  const urgent = pending.find((p) => p.breaking || p.level === Level.Major || policy.immediateTypes.includes(p.type));
+// breaking change, an immediate type or a security update of Renovate's, else
+// once the commits cutting a minor, or those cutting a patch, reach their
+// threshold, or once the oldest has waited maxAgeDays by today, YYYY-MM-DD.
+// Without today no commit is too old. A commit cutting a major is breaking.
+export function isDue(pending: readonly Pending[], policy: Policy, today?: string): Due {
+  const urgent = pending.find((p) => p.breaking || p.level === Level.Major || policy.immediateTypes.includes(p.type) || SECURITY_SUFFIX.test(p.subject));
   if (urgent !== undefined) {
     return { due: true, reason: `"${urgent.subject}" is released at once` };
   }
@@ -132,6 +160,9 @@ export function isDue(pending: readonly Pending[], policy: Policy): Due {
   const counts = `${minors} of ${policy.minorCommits} minor, ${patches} of ${policy.patchCommits} patch commits`;
   if (minors >= policy.minorCommits || patches >= policy.patchCommits) {
     return { due: true, reason: `${counts} pending` };
+  }
+  if (today !== undefined && pending.length > 0 && daysWaited(pending, today) >= policy.maxAgeDays) {
+    return { due: true, reason: `${counts} pending, the oldest for ${daysWaited(pending, today)} days` };
   }
   return { due: false, reason: `${counts} pending; not due yet` };
 }
