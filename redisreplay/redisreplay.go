@@ -97,6 +97,7 @@ import (
 	"github.com/oleg-tkachuk/limes/dpop"
 
 	"github.com/oleg-tkachuk/limes/internal/errs"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 )
 
 // DefaultKeyPrefix starts every key the cache writes when Config names no
@@ -206,11 +207,11 @@ func (c *Cache) Seen(ctx context.Context, e dpop.ReplayEntry) (bool, error) {
 		return true, nil
 	case seenQuota:
 		c.log.WarnContext(ctx, "redisreplay: replay cache refused a proof: its holder is past its share",
-			slog.String(logKeyHolder, e.Holder), slog.Int(logKeyShare, c.share))
+			logsafe.String(logKeyHolder, e.Holder), slog.Int(logKeyShare, c.share))
 		return false, fmt.Errorf("%w: redisreplay: holder %q has %d live proof ids", dpop.ErrReplayQuota, e.Holder, c.share)
 	default:
 		c.log.ErrorContext(ctx, "redisreplay: the script answered a value it never returns",
-			slog.String(logKeyHolder, e.Holder), slog.Int64(logKeyAnswer, got))
+			logsafe.String(logKeyHolder, e.Holder), slog.Int64(logKeyAnswer, got))
 		return false, errs.Broken("redisreplay: the script answered %d", got)
 	}
 }
