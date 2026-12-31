@@ -18,8 +18,8 @@ const OTELMETRIC = "otelmetric";
 const PULL = 5;
 // NEVER_DUE makes no module due; EVERY_COMMIT_DUE, any on its first
 // pending commit.
-const NEVER_DUE: Policy = { minorCommits: 99, patchCommits: 99, immediateTypes: [] };
-const EVERY_COMMIT_DUE: Policy = { minorCommits: 1, patchCommits: 1, immediateTypes: [] };
+const NEVER_DUE: Policy = { minorCommits: 99, patchCommits: 99, maxAgeDays: 99, immediateTypes: [] };
+const EVERY_COMMIT_DUE: Policy = { minorCommits: 1, patchCommits: 1, maxAgeDays: 1, immediateTypes: [] };
 // MISSING_SHA is a commit no clone holds.
 const MISSING_SHA = "0123456789abcdef0123456789abcdef01234567";
 

@@ -22,9 +22,9 @@ const PGSTORE = "pgstore";
 const OTELMETRIC = "otelmetric";
 const TODAY = "2026-10-31";
 // EVERY_COMMIT_DUE releases a module on its first pending commit.
-const EVERY_COMMIT_DUE = { minorCommits: 1, patchCommits: 1, immediateTypes: [] };
+const EVERY_COMMIT_DUE = { minorCommits: 1, patchCommits: 1, maxAgeDays: 1, immediateTypes: [] };
 // NEVER_DUE releases nothing a run by hand does not ask for.
-const NEVER_DUE = { minorCommits: 99, patchCommits: 99, immediateTypes: [] };
+const NEVER_DUE = { minorCommits: 99, patchCommits: 99, maxAgeDays: 99, immediateTypes: [] };
 
 // GO_OFFLINE lets go tidy a module that requires limes through a replace
 // with no network, and git commit with no identity of the machine's.
@@ -286,7 +286,7 @@ describe("the release plan", () => {
   // A release nobody asked for waits for the policy's thresholds; the
   // checkout holds one feature since v0.1.0 already.
   describe("by the policy", () => {
-    const POLICY = { minorCommits: 3, patchCommits: 5, immediateTypes: ["security"] };
+    const POLICY = { minorCommits: 3, patchCommits: 5, maxAgeDays: 7, immediateTypes: ["security"] };
     async function commits(...subjects: string[]): Promise<void> {
       for (const subject of subjects) {
         repo.write("x.go", `// ${subject}\n`);

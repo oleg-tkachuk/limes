@@ -11,7 +11,8 @@
 // by the policy. Commits no rules release — documentation, chores, the
 // release commits themselves — stale nothing, and neither does a commit
 // below the policy's thresholds for a module left out: the next plan counts
-// it.
+// it. How long a commit has waited is the plan's to weigh, not this: a day
+// passing changes nothing a plan wrote.
 
 import { changelogPath } from "../changelog.ts";
 import { code } from "./actions.ts";

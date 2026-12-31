@@ -21,8 +21,8 @@ const NO_PAUSE = 0;
 const MERGE_MESSAGE = "Merge pull request #1 from example/release/next";
 // EVERY_COMMIT_DUE makes a module due on its first pending commit;
 // NEVER_DUE, on none.
-const EVERY_COMMIT_DUE: Policy = { minorCommits: 1, patchCommits: 1, immediateTypes: [] };
-const NEVER_DUE: Policy = { minorCommits: 99, patchCommits: 99, immediateTypes: [] };
+const EVERY_COMMIT_DUE: Policy = { minorCommits: 1, patchCommits: 1, maxAgeDays: 1, immediateTypes: [] };
+const NEVER_DUE: Policy = { minorCommits: 99, patchCommits: 99, maxAgeDays: 99, immediateTypes: [] };
 
 // changelog is a changelog of entries, newest first.
 function changelog(...entries: string[]): string {
