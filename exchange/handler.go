@@ -19,6 +19,7 @@ import (
 	"github.com/oleg-tkachuk/limes"
 	"github.com/oleg-tkachuk/limes/dpop"
 	"github.com/oleg-tkachuk/limes/internal/errs"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 )
 
 // The token request's parameters and values (RFC 8693 §2.1, RFC 8707 §2,
@@ -281,7 +282,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := h.response(req, res)
 	if err != nil {
-		h.cfg.Logger.ErrorContext(r.Context(), "exchange: encode granted caveats", slog.String("capability", res.Capability.ID.String()), slog.Any("error", err))
+		h.cfg.Logger.ErrorContext(r.Context(), "exchange: encode granted caveats", slog.String("capability", res.Capability.ID.String()), logsafe.Error("error", err))
 		h.write(w, http.StatusInternalServerError, errorResponse{Code: codeServerError})
 		return
 	}
@@ -516,10 +517,10 @@ func authenticate(authenticate func(*http.Request) (Client, error), r *http.Requ
 // reads further: at ERROR when it is the server's failure, WARN otherwise.
 func logRefusal(r *http.Request, log *slog.Logger, endpoint string, err error) {
 	if errors.Is(err, ErrServerError) {
-		log.ErrorContext(r.Context(), endpoint+": server error", slog.Any("error", err))
+		log.ErrorContext(r.Context(), endpoint+": server error", logsafe.Error("error", err))
 		return
 	}
-	log.WarnContext(r.Context(), endpoint+" request refused", slog.Any("error", err))
+	log.WarnContext(r.Context(), endpoint+" request refused", logsafe.Error("error", err))
 }
 
 // descriptionInvalidClient describes invalid_client, at either endpoint.
@@ -585,7 +586,7 @@ func (h *Handler) refuse(w http.ResponseWriter, r *http.Request, err error) {
 func (h *Handler) setNonce(w http.ResponseWriter, r *http.Request) bool {
 	nonce, err := h.nonce(r.Context())
 	if err != nil {
-		h.cfg.Logger.ErrorContext(r.Context(), "exchange: DPoP nonce", slog.Any("error", err))
+		h.cfg.Logger.ErrorContext(r.Context(), "exchange: DPoP nonce", logsafe.Error("error", err))
 		return false
 	}
 	if nonce == "" {
@@ -654,6 +655,6 @@ func writeJSON(w http.ResponseWriter, status int, body any, log *slog.Logger) {
 	w.Header().Set("Pragma", pragmaNoCache)
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(body); err != nil {
-		log.Error("exchange: write response", slog.Any("error", err))
+		log.Error("exchange: write response", logsafe.Error("error", err))
 	}
 }

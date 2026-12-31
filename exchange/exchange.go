@@ -17,6 +17,7 @@ import (
 	"github.com/oleg-tkachuk/limes/dpop"
 	"github.com/oleg-tkachuk/limes/internal/errcode"
 	"github.com/oleg-tkachuk/limes/internal/errs"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 	"github.com/oleg-tkachuk/limes/internal/storable"
 )
 
@@ -333,21 +334,21 @@ func NewExchanger(cfg Config) (*Exchanger, error) {
 func (e *Exchanger) Exchange(ctx context.Context, req Request) (Result, error) {
 	res, subject, err := e.exchange(ctx, req)
 	err = serverError(err)
-	log := e.cfg.Logger.With(slog.String("client", req.Client.ID))
+	log := e.cfg.Logger.With(logsafe.String("client", req.Client.ID))
 	if subject.Subject != "" {
-		log = log.With(slog.String("subject_issuer", subject.Issuer), slog.String("subject", subject.Subject))
+		log = log.With(logsafe.String("subject_issuer", subject.Issuer), logsafe.String("subject", subject.Subject))
 	}
 	if err != nil {
 		level := slog.LevelWarn
 		if !isRefusal(err) {
 			level = slog.LevelError
 		}
-		log.Log(ctx, level, "exchange refused", slog.Any("error", err))
+		log.Log(ctx, level, "exchange refused", logsafe.Error("error", err))
 		return Result{}, err
 	}
 	log.InfoContext(ctx, "exchange granted",
 		slog.String("capability", res.Capability.ID.String()),
-		slog.Any("audience", res.Capability.Audience),
+		slog.Any("audience", res.Capability.Audience), //nolint:forbidigo // the audiences the policy granted
 		slog.String("token_type", res.TokenType),
 		slog.Bool("reissued", res.Reissued),
 		slog.Time("expires_at", res.Capability.ExpiresAt))
