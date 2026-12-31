@@ -39,7 +39,7 @@
 //
 // It acts through GH_TOKEN, AUTOMERGE_TOKEN in release.yaml: a branch pushed
 // with the workflow's own token would start no CI. Without it, it warns and
-// does nothing. semantic-release's dry runs read the same token.
+// does nothing. semantic-release's dry runs are handed no token.
 
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -54,7 +54,7 @@ import { changedPaths, git } from "./lib/git.ts";
 import { gitHubFor, type GitHub, type PullRequestText } from "./lib/github.ts";
 import { runMain } from "./lib/main.ts";
 import { pushAs } from "./lib/push.ts";
-import { DRY_RUN_ARG, semanticRelease } from "./lib/semantic-release.ts";
+import { semanticRelease } from "./lib/semantic-release.ts";
 import { FOLLOWERS, buildsOnRequired, compareVersions, raise, requiredLimes, tidyFollowers, type Build } from "./lib/go-modules.ts";
 import { ROOT_MODULE, releaseCommits, releasedModules, selectModule, type Module, type ReleaseCommits } from "./lib/modules.ts";
 import { STABLE_MAJOR, nextVersion, parseVersion } from "./lib/prerelease.ts";
@@ -474,7 +474,7 @@ async function main(): Promise<void> {
     manual: optionalEnv("MANUAL") === "true",
     only: module === ALL_MODULES ? undefined : module,
     today: today(),
-    dryRun: dryRunNotes(semanticRelease(root, token, [DRY_RUN_ARG]), requireEnv("RUNNER_TEMP")),
+    dryRun: dryRunNotes(semanticRelease(root), requireEnv("RUNNER_TEMP")),
     buildsOnRequired: (m: Module) => buildsOnRequired(join(root, m.dir)),
     github: gitHubFor(token, repository),
     push: pushAs(token, repository, root),
