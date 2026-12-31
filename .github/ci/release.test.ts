@@ -10,7 +10,10 @@ import { isReleaseTag, isStableReleaseTag, newReleaseTag, previousTag, proxyInfo
 import { tempRepo, type TempRepo } from "./lib/temp-repo.ts";
 import { withoutWorkflowCommands } from "./lib/actions.ts";
 import { releaseCommits } from "./lib/modules.ts";
-import { ALL_MODULES, candidateNotesBody, Channel, type Release, releaseAll, releaseOptions, semanticReleaseCommand, unchangedSince } from "./release.ts";
+import { ALL_MODULES, candidateNotesBody, Channel, type Candidates, parseCandidates, type Preparation, prepareAll, publishAll, releaseArgs, releaseOptions, unchangedSince } from "./release.ts";
+import { dryRunEnv, REPOSITORY_URL, semanticReleaseCommand, withPushTarget } from "./lib/semantic-release.ts";
+import { execute } from "./lib/exec.ts";
+import { git } from "./lib/git.ts";
 import { sinceCandidate } from "./lib/prerelease.ts";
 import { API_HEADING } from "./lib/candidate-releases.ts";
 
@@ -155,7 +158,7 @@ test("withoutWorkflowCommands resumes with the token it stopped with, on both st
   assert.deepEqual(failed, printed);
 });
 
-describe("releaseAll", () => {
+describe("candidates", () => {
   let repo: TempRepo;
   let data: FakeData;
   let notesDir: string;
@@ -175,9 +178,8 @@ describe("releaseAll", () => {
   });
   afterEach(() => repo.cleanup());
 
-  function release(): Release {
+  function preparation(): Preparation {
     return {
-      github: fakeGitHub(data),
       repository: REPO,
       root: repo.dir,
       async candidateNotes(module: Module, notesFile: string) {
@@ -185,15 +187,29 @@ describe("releaseAll", () => {
           writeFileSync(notesFile, `${CANDIDATE_NOTES} of ${module.name}\n`);
         }
       },
-      fetchInfo: async () => ({ ok: true, status: 200 }),
       notesDir,
       only: undefined,
       nextMajor: false,
       commits: releaseCommits(),
-      pushTag: async (tag) => {
-        data.tags.add(tag);
-      },
     };
+  }
+
+  // cut prepares the candidates and publishes them, through the file one
+  // job hands the other.
+  async function cut(asked: Partial<Preparation> = {}): Promise<boolean> {
+    const handed = JSON.stringify(await prepareAll({ ...preparation(), ...asked }));
+    return publishAll(
+      {
+        github: fakeGitHub(data),
+        repository: REPO,
+        root: repo.dir,
+        fetchInfo: async () => ({ ok: true, status: 200 }),
+        pushTag: async (tag) => {
+          data.tags.add(tag);
+        },
+      },
+      await parseCandidates(handed, repo.dir),
+    );
   }
 
   describe("release candidates", () => {
@@ -203,7 +219,7 @@ describe("releaseAll", () => {
       data.tags.add("v0.1.0");
     });
     async function candidate(only = "limes"): Promise<string[]> {
-      await releaseAll({ ...release(), only });
+      await cut({ only });
       return data.published.filter((r) => r.prerelease === true).map((r) => r.tag);
     }
 
@@ -220,15 +236,7 @@ describe("releaseAll", () => {
       repo.write("x.go", "// a\n");
       await repo.commit("feat: a");
       noCandidateNotes = true;
-      const printed: string[] = [];
-      const log = console.log;
-      console.log = (line: string) => void printed.push(line);
-      try {
-        assert.equal(await releaseAll({ ...release(), only: "limes" }), false);
-      } finally {
-        console.log = log;
-      }
-      assert.match(printed.join("\n"), /releases nothing/);
+      await assert.rejects(cut({ only: "limes" }), /releases nothing/);
       assert.equal(data.tags.has("v0.2.0-rc.1"), false);
       assert.deepEqual(data.published, []);
     });
@@ -242,7 +250,7 @@ describe("releaseAll", () => {
       repo.write("x.go", "// a\n");
       await repo.commit("fix: a");
       const major = async () => {
-        await releaseAll({ ...release(), only: "limes", nextMajor: true });
+        await cut({ only: "limes", nextMajor: true });
         return data.published.filter((r) => r.prerelease === true).map((r) => r.tag);
       };
       assert.deepEqual(await major(), ["v1.0.0-rc.1"]);
@@ -264,7 +272,7 @@ describe("releaseAll", () => {
     // candidate, not since the last release.
     test("a candidate of the next major tells what changed since the one before", async () => {
       const major = async () => {
-        await releaseAll({ ...release(), only: "limes", nextMajor: true });
+        await cut({ only: "limes", nextMajor: true });
         return data.published.filter((r) => r.prerelease === true);
       };
       repo.write("x.go", "// a\n");
@@ -300,7 +308,7 @@ describe("releaseAll", () => {
     });
     test("a candidate of the next major with nothing pending is the last release's code", async () => {
       noCandidateNotes = true;
-      assert.equal(await releaseAll({ ...release(), only: "limes", nextMajor: true }), true);
+      assert.equal(await cut({ only: "limes", nextMajor: true }), true);
       assert.deepEqual(data.published.map((r) => r.tag), ["v1.0.0-rc.1"]);
       assert.ok(data.published[0]?.notes.startsWith(`${unchangedSince("v0.1.0")}\n${API_HEADING}`), data.published[0]?.notes);
       assert.match(data.published[0]?.notes ?? "", /\| `v0\.1\.0` \|/, "the last release's code, so no +");
@@ -308,7 +316,7 @@ describe("releaseAll", () => {
     test("a candidate of the next major is limes's alone, and a prerelease", async () => {
       repo.write("x.go", "// a\n");
       await repo.commit("fix: a");
-      await releaseAll({ ...release(), nextMajor: true });
+      await cut({ nextMajor: true });
       assert.deepEqual(data.published.map((r) => r.tag), ["v1.0.0-rc.1"]);
     });
     test("a candidate's notes drop the heading naming the version by main's rules", () => {
@@ -332,8 +340,30 @@ describe("releaseAll", () => {
       const { selectModule } = await import("./lib/modules.ts");
       assert.equal(await lastStableTag(selectModule(repo.dir), "HEAD", repo.dir), "v0.1.0");
     });
+    test("a module with no release yet has no candidate", async () => {
+      repo.write("pgstore/x.go", "// a\n");
+      await repo.commit("feat(pgstore): a");
+      assert.deepEqual(await candidate("pgstore"), []);
+    });
+    test("publish takes candidates of a released module, on the commit checked out, alone", async () => {
+      const commit = (await repo.run("rev-parse", "HEAD")).trim();
+      const good = { module: "limes", tag: "v0.2.0-rc.1", notes: "n" };
+      const read = (c: unknown, at = commit) => parseCandidates(JSON.stringify({ commit: at, candidates: [c] } as Candidates), repo.dir);
+      assert.deepEqual((await read(good)).candidates, [good]);
+      await assert.rejects(read(good, "0".repeat(40)), /the commit checked out/);
+      for (const bad of [
+        { ...good, module: "nope" },
+        { ...good, tag: "v0.2.0" },
+        { ...good, tag: "pgstore/v0.2.0-rc.1" },
+        { ...good, tag: "v0.2.0-rc.1\nv9.9.9" },
+        { ...good, notes: undefined },
+        { ...good, previous: "v0.1.0" },
+      ]) {
+        await assert.rejects(read(bad), /module released|release candidate|no notes/, JSON.stringify(bad));
+      }
+    });
     test("an unknown module is refused", async () => {
-      await assert.rejects(releaseAll({ ...release(), only: "nope" }));
+      await assert.rejects(cut({ only: "nope" }));
     });
   });
 });
@@ -356,46 +386,65 @@ test("release.yaml's inputs are the table's modules and the channels", async () 
 
 // The release runs the semantic-release npm ci installed from the lockfile,
 // and nothing npx could fetch.
-test("semantic-release runs from the release tooling's own install", () => {
+test("semantic-release runs dry, from the release tooling's own install", () => {
   const [file, args] = semanticReleaseCommand("/repo");
   assert.equal(file, "/repo/.github/release/node_modules/.bin/semantic-release");
-  assert.deepEqual(args, ["--no-ci"]);
+  assert.deepEqual(args, ["--no-ci", "--dry-run"]);
 });
 
-// release.ts hands semantic-release its push URL under the name modules.cjs
-// reads, which takes it as repositoryUrl, and the repository's HTTPS URL
-// when it is unset.
-test("semantic-release pushes to the URL release.ts hands it", async () => {
-  const { createRequire } = await import("node:module");
-  const { PUSH_URL_ENV } = await import("./release.ts");
-  const path = new URL("../release/modules.cjs", import.meta.url).pathname;
-  const require = createRequire(import.meta.url);
-  const table = require(path) as { PUSH_URL_ENV: string; ROOT_MODULE: string; configFor(name: string): { repositoryUrl: string } };
-  assert.equal(table.PUSH_URL_ENV, PUSH_URL_ENV);
-  const saved = process.env[PUSH_URL_ENV];
-  try {
-    process.env[PUSH_URL_ENV] = "git@github.com:o/r.git";
-    assert.equal(table.configFor(table.ROOT_MODULE).repositoryUrl, "git@github.com:o/r.git");
-    delete process.env[PUSH_URL_ENV];
-    assert.match(table.configFor(table.ROOT_MODULE).repositoryUrl, /^https:\/\/github\.com\//);
-  } finally {
-    if (saved === undefined) delete process.env[PUSH_URL_ENV];
-    else process.env[PUSH_URL_ENV] = saved;
-  }
+// A dry run tries a push first: it goes to a copy of the checkout, and the
+// run is handed no credential.
+describe("semantic-release's dry run", () => {
+  test("REPOSITORY_URL is the one modules.cjs releases to", async () => {
+    const { createRequire } = await import("node:module");
+    const table = createRequire(import.meta.url)(join(RELEASE, "modules.cjs")) as { ROOT_MODULE: string; configFor(name: string): { repositoryUrl: string } };
+    assert.equal(table.configFor(table.ROOT_MODULE).repositoryUrl, REPOSITORY_URL);
+  });
+  test("is handed no token and no key", () => {
+    const env = dryRunEnv({ PATH: "/bin", GH_TOKEN: "t", GITHUB_TOKEN: "t", RELEASE_DEPLOY_KEY: "k" }, "/copy");
+    assert.deepEqual(Object.keys(env).sort(), ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "PATH"]);
+  });
+  test("pushes main to a copy of the checkout, from a detached head too", async () => {
+    const repo = await tempRepo();
+    try {
+      await repo.commit("feat: a");
+      await repo.commit("feat: b");
+      await repo.run("checkout", "--quiet", "--detach", "HEAD~1");
+      await withPushTarget(repo.dir, async (target) => {
+        const env = dryRunEnv(process.env, target);
+        await execute("git", ["push", "--dry-run", "--no-verify", "--", REPOSITORY_URL, "HEAD:main"], { cwd: repo.dir, env });
+        assert.equal(await git(["rev-parse", "main"], target), await repo.run("rev-parse", "HEAD"));
+      });
+    } finally {
+      repo.cleanup();
+    }
+  });
 });
 
-// The steps that push tags have the deploy key, by the name they read,
-// from the secret of the same name.
-test("release.yaml hands the tag and the candidates their deploy key", async () => {
+// The jobs of release.yaml that hold a secret of the release environment
+// install no release tooling, and the ones that install it name no secret
+// of that environment: no package of semantic-release is beside the key.
+test("release.yaml keeps the deploy key and the release tooling apart", async () => {
   const { readFileSync } = await import("node:fs");
   const { parse } = await import("yaml");
   const { DEPLOY_KEY_ENV } = await import("./lib/deploy-key.ts");
   const workflow = parse(readFileSync(new URL("../workflows/release.yaml", import.meta.url), "utf8")) as {
-    jobs: Record<string, { steps: { id?: string; env?: Record<string, string> }[] }>;
+    jobs: Record<string, { environment?: string; steps: { with?: Record<string, unknown>; env?: Record<string, string> }[] }>;
   };
-  for (const id of ["tag", "candidates", "follow"]) {
-    const step = Object.values(workflow.jobs).flatMap((j) => j.steps).find((s) => s.id === id);
-    assert.equal(step?.env?.[DEPLOY_KEY_ENV], `\${{ secrets.${DEPLOY_KEY_ENV} }}`, id);
+  const withKey = Object.entries(workflow.jobs).filter(([, j]) => j.environment === "release");
+  assert.deepEqual(withKey.map(([id]) => id), ["tag", "cut-candidates"]);
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    const key = job.steps.some((s) => s.env?.[DEPLOY_KEY_ENV] === `\${{ secrets.${DEPLOY_KEY_ENV} }}`);
+    const tooling = job.steps.some((s) => s.with?.["release-tooling"] === true);
+    assert.equal(key, job.environment === "release", `${id}: the key goes with its environment`);
+    assert.ok(!(key && tooling), `${id} holds the deploy key and installs the release tooling`);
+  }
+});
+
+test("releaseArgs", () => {
+  assert.deepEqual(releaseArgs(["prepare", "f"]), { command: "prepare", file: "f" });
+  for (const args of [[], ["publish"], ["cut", "f"], ["prepare", "f", "g"]]) {
+    assert.throws(() => releaseArgs(args), /usage: release\.ts/);
   }
 });
 

@@ -5,7 +5,7 @@
   "description": [
     "Go and npm: minor/patch only, grouped into one PR per manager per month. Majors, Node's included, are crossed by hand, per the upstream CHANGELOG.",
     "Vulnerability remediation is ungrouped and unscheduled — it should not wait for the monthly window.",
-    "A release is proposed only once it is three days old: a compromised or broken one is usually pulled within that window. No pull request is opened before then (internalChecksFilter), and Renovate merges its own once green; auto-merge.yaml leaves Renovate's pull requests to it.",
+    "A release is proposed only once it is three days old: a compromised or broken one is usually pulled within that window. No pull request is opened before then (internalChecksFilter), and Renovate merges its own once green, but those under .github/, which wait for a person; auto-merge.yaml leaves Renovate's pull requests to it.",
     "The tools the workflows pin carry a `# renovate:` comment naming their datasource; Node is read from .github/ci/.node-version.",
     "The shared task library is not Renovate's: it can move the tag in Taskfile.yaml and cannot refresh the lock under .task/remote, so its pull request would load nothing. .github/workflows/tasklib.yaml proposes both together."
   ],
@@ -91,6 +91,11 @@
       "groupName": "go toolchain",
       "schedule": ["at any time"],
       "description": "A Go patch release usually fixes standard-library advisories that govulncheck reports as reachable; it should not wait for the monthly window."
+    },
+    {
+      "matchFileNames": [".github/**"],
+      "automerge": false,
+      "description": "What the workflows run — actions, the CI scripts' and the release tooling's packages, the tools pinned in them — is left for a person, as .github/ci/merge-policy.ts leaves any change to it: the pull request's green check is its own workflows' answer, and some of this runs beside the repository's write tokens."
     }
   ],
   "vulnerabilityAlerts": {

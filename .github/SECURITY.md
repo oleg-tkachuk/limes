@@ -17,7 +17,9 @@ A pull request runs the workflows in its own head, so a change to
 `.github/` can make **All checks passed** pass without the checks behind
 it. A pull request from a fork, or one that changes what CI runs
 ([CONTRIBUTING.md](CONTRIBUTING.md#how-a-change-lands) lists the paths), is
-never merged automatically: a person reviews it and merges it. Auto-merge
+never merged automatically: a person reviews it and merges it. The one
+exception is Renovate's update of a Go requirement in the root `go.mod` or
+under `tools/`, which Renovate merges once green and three days old. Auto-merge
 decides this from `main`'s own workflow, which a pull request cannot
 change.
 
