@@ -61,8 +61,8 @@ describe("gitHubOver", () => {
     assert.match(sent[0]?.url ?? "", /event=pull_request/);
     assert.match(sent[0]?.url ?? "", /head_sha=abc/);
     assert.deepEqual(runs, [
-      { status: "in_progress", conclusion: undefined, title: "title 2", pullRequests: [{ number: 8, baseRef: "z" }] },
-      { status: "completed", conclusion: "success", title: "title 1", pullRequests: [{ number: 7, baseRef: "main" }] },
+      { id: 2, status: "in_progress", conclusion: undefined, title: "title 2", pullRequests: [{ number: 8, baseRef: "z" }] },
+      { id: 1, status: "completed", conclusion: "success", title: "title 1", pullRequests: [{ number: 7, baseRef: "main" }] },
     ]);
   });
 

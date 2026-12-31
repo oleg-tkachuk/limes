@@ -243,7 +243,7 @@ const SUCCESS_CONCLUSION = "success";
 
 // prRun is a pull_request run of CI for pull request number into baseRef,
 // ended as conclusion, or still going for RUNNING.
-export function prRun(number: number, conclusion: string = SUCCESS_CONCLUSION, baseRef = "main", title = PULL_REQUEST_TITLE): PullRequestRun {
+export function prRun(number: number, conclusion: string = SUCCESS_CONCLUSION, baseRef = "main", title = PULL_REQUEST_TITLE, id = 1): PullRequestRun {
   const running = conclusion === RUNNING;
-  return { status: running ? "in_progress" : "completed", conclusion: running ? undefined : conclusion, title, pullRequests: [{ number, baseRef }] };
+  return { id, status: running ? "in_progress" : "completed", conclusion: running ? undefined : conclusion, title, pullRequests: [{ number, baseRef }] };
 }

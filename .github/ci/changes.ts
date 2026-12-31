@@ -24,13 +24,27 @@
 // documentation-only one, say, whose own run failed. The diff still decides
 // `code`, whether the push changed anything but documentation, which is what
 // a release is dispatched on.
+//
+// An edit of a pull request that leaves its title and base as they were —
+// its description, or the event GitHub sends as a person merges it — changes
+// nothing a check reads. When the run before it passed for the same head,
+// title and base, nothing is checked again (repeatsPassedRun); otherwise
+// everything the diff reaches is, so no edit turns a red pull request green.
+//
+// `floor` says whether the oldest supported Go is another than the
+// toolchain every other job runs: when it is the same, the floor job would
+// repeat them.
 
-import { info, setOutput, summarize, table } from "./lib/actions.ts";
-import { optionalEnv } from "./lib/env.ts";
+import { readFileSync } from "node:fs";
+
+import { info, setOutput, summarize, table, warning } from "./lib/actions.ts";
+import { optionalEnv, requireEnv } from "./lib/env.ts";
 import { changedPaths, hasCommit } from "./lib/git.ts";
+import { gitHubFor, type GitHub } from "./lib/github.ts";
 import { matchesAny } from "./lib/glob.ts";
 import { runMain } from "./lib/main.ts";
-import { definesCi } from "./merge-policy.ts";
+import { CI_WORKFLOW, COMPLETED, SUCCESS } from "./lib/runs.ts";
+import { definesCi, isOwnRun } from "./merge-policy.ts";
 
 // INERT are the paths that change nothing CI checks, as GitHub's path filters
 // spell them. An EXCLUSION list, and the direction matters: a file type nobody
@@ -104,6 +118,8 @@ const CHANGELOGS = "**/CHANGELOG.md";
 // PUSH_EVENT is the event of a run on main after a merge or a push.
 export const PUSH_EVENT = "push";
 export const OUTPUT_VERIFY_TASKS = "verify-tasks";
+// OUTPUT_FLOOR says whether the floor job tests a Go no other job does.
+export const OUTPUT_FLOOR = "floor";
 // VERIFY_GATE is the whole gate but golangci-lint, which CI runs as a job of
 // its own; SCRIPTS_TASKS, its part over the scripts.
 export const VERIFY_GATE = "verify:gate";
@@ -231,6 +247,42 @@ export function checkedGroups(event: string | undefined, reached: ReadonlySet<Gr
   return event === PUSH_EVENT ? new Set(ALL_GROUPS) : new Set(reached);
 }
 
+// Edit is a run started by an edit of a pull request that changed neither its
+// title nor its base.
+export interface Edit {
+  runId: number;
+  number: number;
+  headSha: string;
+  title: string;
+}
+
+// repeatsPassedRun reports whether the newest run of CI for the edited pull
+// request before this one passed at the same head and under the same title,
+// into main. That run may itself have repeated one before it: each stands on
+// one that checked everything the diff reaches. One still going, failed or
+// cancelled stands for nothing, and neither does an answer GitHub does not
+// give.
+export async function repeatsPassedRun(github: GitHub, edit: Edit): Promise<boolean> {
+  try {
+    const runs = await github.pullRequestRuns(CI_WORKFLOW, edit.headSha);
+    const at = runs.findIndex((r) => r.id === edit.runId);
+    const before = at < 0 ? undefined : runs.slice(at + 1).find((r) => isOwnRun(r, edit.number));
+    return before !== undefined && before.status === COMPLETED && before.conclusion === SUCCESS && before.title === edit.title;
+  } catch (err) {
+    warning(`the run before this edit could not be read, so everything is checked: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+}
+
+// TOOLCHAIN is go.mod's toolchain line.
+const TOOLCHAIN = /^toolchain go(\S+)$/m;
+
+// floorDiffers reports whether floor, the oldest Go CI tests on, is another
+// than the toolchain of goMod, the root's go.mod, which every other job runs.
+export function floorDiffers(floor: string | undefined, goMod: string): boolean {
+  return floor === undefined || TOOLCHAIN.exec(goMod)?.[1] !== floor;
+}
+
 // SUMMARY_HEADER heads the summary table; YES and NO fill its cells.
 const SUMMARY_HEADER = ["Group", "Reached by the diff", "Checked"];
 const YES = "yes";
@@ -250,7 +302,31 @@ export function changesSummary(event: string | undefined, reached: ReadonlySet<G
   return `### Changed paths\n\n${why}\n\n${table(SUMMARY_HEADER, rows)}`;
 }
 
+// REPEATED is the note, and the summary, of a run that checks nothing again.
+const REPEATED = "Only the description was edited since the last run passed at this commit: nothing is checked again.";
+
+// repeated reports whether this run is such an edit's, from the step's
+// environment.
+async function repeated(): Promise<boolean> {
+  if (optionalEnv("EDITED") !== "true") {
+    return false;
+  }
+  return repeatsPassedRun(gitHubFor(requireEnv("GH_TOKEN"), requireEnv("GITHUB_REPOSITORY")), {
+    runId: Number(requireEnv("GITHUB_RUN_ID")),
+    number: Number(requireEnv("PR_NUMBER")),
+    headSha: requireEnv("HEAD"),
+    title: requireEnv("PR_TITLE"),
+  });
+}
+
 async function main(): Promise<void> {
+  setOutput(OUTPUT_FLOOR, String(floorDiffers(optionalEnv("GO_FLOOR_VERSION"), readFileSync("go.mod", "utf8"))));
+  if (await repeated()) {
+    info(REPEATED);
+    Object.entries(changesOutputs(new Set(), new Set(), false)).forEach(([name, value]) => setOutput(name, value));
+    summarize(`### Changed paths\n\n${REPEATED}`);
+    return;
+  }
   const { groups: reached, changelogs } = await classify({
     base: optionalEnv("BASE"),
     head: optionalEnv("HEAD"),

@@ -6,7 +6,10 @@ import { after, before, describe, test } from "node:test";
 
 import { parse } from "yaml";
 
-import { ALL_GROUPS, candidateRange, changesNotes, changesOutputs, changesSummary, checkedGroups, classify, Group, INERT, OUTPUT_CHANGELOGS, OUTPUT_CODE, OUTPUT_RELEVANT, OUTPUT_VERIFY_TASKS, PUSH_EVENT, reachedGroups, reachesCode, READ_BY_TESTS, GENERATED_DOCS, SCRIPTS_TASKS, TASK_FILES, VERIFY_GATE, verifyTasks } from "./changes.ts";
+import { ALL_GROUPS, candidateRange, changesNotes, changesOutputs, changesSummary, checkedGroups, classify, floorDiffers, Group, INERT, OUTPUT_CHANGELOGS, OUTPUT_CODE, OUTPUT_RELEVANT, OUTPUT_VERIFY_TASKS, PUSH_EVENT, reachedGroups, reachesCode, repeatsPassedRun, READ_BY_TESTS, GENERATED_DOCS, SCRIPTS_TASKS, TASK_FILES, VERIFY_GATE, verifyTasks } from "./changes.ts";
+import { withoutWorkflowCommands } from "./lib/actions.ts";
+import { PULL_REQUEST_TITLE, RUNNING, fakeData, fakeGitHub, prRun } from "./lib/fake-github.ts";
+import type { PullRequestRun } from "./lib/github.ts";
 import { globToRegExp } from "./lib/glob.ts";
 import { tempRepo, type TempRepo } from "./lib/temp-repo.ts";
 
@@ -231,6 +234,48 @@ describe("verifyTasks", () => {
       assert.ok([SCRIPTS_TASKS, VERIFY_GATE].includes(verifyTasks(groups)));
     }
   });
+});
+
+// An edit repeats a run only when the one before it passed for the same head,
+// title and base: a skipped check must never stand in for a red one.
+describe("repeatsPassedRun", () => {
+  const HEAD = "0123456789abcdef0123456789abcdef01234567";
+  const NUMBER = 7;
+  const THIS_RUN = 30;
+  const own = (conclusion = "success", title = PULL_REQUEST_TITLE, id = 20, base = "main") => prRun(NUMBER, conclusion, base, title, id);
+  const current = own(RUNNING, PULL_REQUEST_TITLE, THIS_RUN);
+  const cases: [string, boolean, PullRequestRun[]][] = [
+    ["the run before passed", true, [current, own()]],
+    ["the run before passed, an older one failed", true, [current, own(), own("failure", PULL_REQUEST_TITLE, 10)]],
+    ["the run before failed, an older one passed", false, [current, own("failure"), own("success", PULL_REQUEST_TITLE, 10)]],
+    ["the run before was cancelled", false, [current, own("cancelled")]],
+    ["the run before is still going", false, [current, own(RUNNING)]],
+    ["the run before checked another title", false, [current, own("success", "fix: another title")]],
+    ["the run before was into another base", false, [current, own("success", PULL_REQUEST_TITLE, 20, "release/v1")]],
+    ["only another pull request's run passed", false, [current, prRun(NUMBER + 1, "success", "main", PULL_REQUEST_TITLE, 20)]],
+    ["only a newer run passed", false, [own("success", PULL_REQUEST_TITLE, 40), current]],
+    ["no run before", false, [current]],
+    ["this run is not listed", false, [own()]],
+  ];
+  for (const [name, want, runs] of cases) {
+    test(name, async () => {
+      const data = fakeData();
+      data.prRuns[HEAD] = runs;
+      assert.equal(await repeatsPassedRun(fakeGitHub(data), { runId: THIS_RUN, number: NUMBER, headSha: HEAD, title: PULL_REQUEST_TITLE }), want);
+    });
+  }
+  test("an API that does not answer has everything checked", async () => {
+    const github = Object.assign(fakeGitHub(fakeData()), { pullRequestRuns: async () => Promise.reject(new Error("502")) });
+    assert.equal(await withoutWorkflowCommands(() => repeatsPassedRun(github, { runId: THIS_RUN, number: NUMBER, headSha: HEAD, title: PULL_REQUEST_TITLE })), false);
+  });
+});
+
+describe("floorDiffers", () => {
+  const GO_MOD = "module example.com/limes\n\ngo 1.27.0\n\ntoolchain go1.27.5\n";
+  test("the toolchain every job runs", () => assert.equal(floorDiffers("1.27.5", GO_MOD), false));
+  test("an older line", () => assert.equal(floorDiffers("1.26.9", GO_MOD), true));
+  test("no toolchain line", () => assert.equal(floorDiffers("1.27.5", "go 1.27.5\n"), true));
+  test("no floor named", () => assert.equal(floorDiffers(undefined, GO_MOD), true));
 });
 
 describe("changesNotes", () => {

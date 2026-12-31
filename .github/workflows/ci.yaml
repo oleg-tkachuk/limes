@@ -59,6 +59,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read # the run before an edit of the pull request
     outputs:
       relevant: ${{ steps.filter.outputs.relevant }}
       code: ${{ steps.filter.outputs.code }}
@@ -73,6 +74,7 @@ jobs:
       scripts: ${{ steps.filter.outputs.scripts }}
       tasks: ${{ steps.filter.outputs.tasks }}
       verify-tasks: ${{ steps.filter.outputs.verify-tasks }}
+      floor: ${{ steps.filter.outputs.floor }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,6 +97,12 @@ jobs:
           AFTER: ${{ github.sha }}
           # A push to main checks everything, whatever its diff reaches.
           EVENT: ${{ github.event_name }}
+          # An edit that changes neither the title nor the base, after a run
+          # that passed, checks nothing again.
+          EDITED: ${{ github.event.action == 'edited' && github.event.changes.title == null && github.event.changes.base == null }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          GH_TOKEN: ${{ github.token }}
         # Which diff, and which checks it reaches: .github/ci/changes.ts.
         run: node .github/ci/changes.ts
 
@@ -399,13 +407,16 @@ jobs:
   # with their own Go, as old as the `go` directive allows, so the suite runs
   # on that floor as well — with GOTOOLCHAIN=local, so it cannot quietly
   # switch to a newer one.
+  # While the floor is that toolchain itself, this would run Verify's tests
+  # a second time, so it is skipped (floorDiffers in .github/ci/changes.ts).
   floor:
     name: Test on the oldest supported Go
     needs: [changes]
     if: >-
-      needs.changes.outputs.root == 'true' || needs.changes.outputs.redisreplay == 'true' ||
-      needs.changes.outputs.otelmetric == 'true' || needs.changes.outputs.exchange == 'true' ||
-      needs.changes.outputs.biscuit == 'true'
+      needs.changes.outputs.floor == 'true' &&
+      (needs.changes.outputs.root == 'true' || needs.changes.outputs.redisreplay == 'true' ||
+       needs.changes.outputs.otelmetric == 'true' || needs.changes.outputs.exchange == 'true' ||
+       needs.changes.outputs.biscuit == 'true')
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
