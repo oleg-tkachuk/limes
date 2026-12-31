@@ -112,10 +112,8 @@ function nestedRules(name) {
 
 // The variable that picks the module to release, and the one picked without it.
 const MODULE_ENV = "RELEASE_MODULE";
-// PUSH_URL_ENV is the URL release.ts has a tag pushed to, over SSH with the
-// release's deploy key; unset — a test, a dry run by hand — the repository's
-// HTTPS URL.
-const PUSH_URL_ENV = "RELEASE_PUSH_URL";
+// HTTPS_URL is what the dry runs read, and the notes link to; they push
+// nothing to it (.github/ci/lib/semantic-release.ts).
 const HTTPS_URL = "https://github.com/oleg-tkachuk/limes.git";
 const ROOT_MODULE = "limes";
 
@@ -185,7 +183,7 @@ function configFor(name) {
   return {
     branches: ["main"],
     tagFormat: `${tagPrefix(module.dir)}v\${version}`,
-    repositoryUrl: process.env[PUSH_URL_ENV] || HTTPS_URL,
+    repositoryUrl: HTTPS_URL,
     plugins: [
       ["./module-commits.cjs", { ...scope, analyzer, notes }],
       "./release-notes-file.cjs",
@@ -211,7 +209,6 @@ module.exports = {
   LIMES_REQUIREMENT_SCOPE,
   MODULES,
   MODULE_ENV,
-  PUSH_URL_ENV,
   ROOT_MODULE,
   PGSTORE_MODULE,
   REDISREPLAY_MODULE,

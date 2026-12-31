@@ -1,6 +1,11 @@
 // Tag what a release pull request planned (docs/adr/0016-one-release-commit.md).
 //
-// Usage: GH_TOKEN=… GITHUB_REPOSITORY=… RELEASE_DEPLOY_KEY=… RUNNER_TEMP=… node release-tag.ts
+// Usage: node release-tag.ts check
+//        GH_TOKEN=… GITHUB_REPOSITORY=… RELEASE_DEPLOY_KEY=… RUNNER_TEMP=… node release-tag.ts tag
+//
+// check, which counts commits with the release tooling, runs in a job of its
+// own that holds no secret; tag, which holds the deploy key, loads none of
+// that tooling (release.yaml).
 //
 // A module's changelog is the manifest of its release: an entry first in it
 // that no tag names is a release planned by release-plan.ts and merged. Each
@@ -15,7 +20,7 @@
 // follows counts its commits from there. Last, the releases an earlier run
 // tagged and never published are published.
 //
-// A plan merged stale is refused, before any tag is made or pushed
+// A plan merged stale is refused by check, before any tag is made or pushed
 // (lib/stale-plan.ts): when main, as the release pull request's merge found
 // it, holds a commit since the plan's base that releases a module in the
 // plan, or makes one it leaves out due, the versions the plan wrote are not
@@ -58,11 +63,18 @@ export interface Tagger {
   pauseMs?: number;
   // pushTag pushes a tag made in the checkout.
   pushTag(tag: string): Promise<void>;
-  // commits and policy judge whether a merged plan is stale, as the plan
-  // counts.
+}
+
+// Judge is what judging whether a merged plan is stale needs: the checkout,
+// and the release's own counting.
+export interface Judge {
+  root: string;
   commits: ReleaseCommits;
   policy: Policy;
 }
+
+// Command names what a step asks.
+export const Command = { Check: "check", Tag: "tag" } as const;
 
 // Planned is one release a merged changelog entry asks for.
 interface Planned {
@@ -107,9 +119,10 @@ async function bringing(root: string, module: Module): Promise<string> {
 // main before it, then the release commit.
 const MERGE_PARENTS = 2;
 
-// refuseStale fails when the merge that brought any of planned merged a
+// refuseStale fails when the merge that brought any planned release merged a
 // stale plan (lib/stale-plan.ts), naming what staled it.
-async function refuseStale(t: Tagger, planned: readonly Planned[]): Promise<void> {
+export async function refuseStale(t: Judge): Promise<void> {
+  const planned = await plannedReleases(t.root);
   const problems: string[] = [];
   for (const merge of new Set(planned.map((p) => p.commit))) {
     const tags = planned.filter((p) => p.commit === merge).map((p) => p.tag);
@@ -141,10 +154,8 @@ async function refuseStale(t: Tagger, planned: readonly Planned[]): Promise<void
 }
 
 // tagReleases tags and publishes each release the changelogs ask for, then
-// what earlier runs left unpublished, and returns the tags it cut. A stale
-// plan tags nothing, not even a seeded line.
+// what earlier runs left unpublished, and returns the tags it cut.
 export async function tagReleases(t: Tagger): Promise<string[]> {
-  await refuseStale(t, await plannedReleases(t.root));
   for (const name of releasedModules(t.root)) {
     const seeded = await seedLine(t.root, selectModule(t.root, name), t.pushTag);
     if (seeded !== undefined) {
@@ -180,9 +191,19 @@ export async function followWithCandidate(tags: readonly string[], root: string)
 }
 
 async function main(): Promise<void> {
+  const [command, ...rest] = process.argv.slice(2);
+  if (rest.length > 0 || (command !== Command.Check && command !== Command.Tag)) {
+    throw new Error(`usage: release-tag.ts ${Command.Check}|${Command.Tag}`);
+  }
+  const root = (await git(["rev-parse", "--show-toplevel"])).trim();
+  await (command === Command.Check ? refuseStale({ root, commits: releaseCommits(), policy: loadPolicy(root) }) : tag(root));
+}
+
+// tag tags and publishes what is planned, and says whether a candidate
+// follows.
+async function tag(root: string): Promise<void> {
   const repository = requireEnv("GITHUB_REPOSITORY");
   const github = gitHubFor(requireEnv("GH_TOKEN"), repository);
-  const root = (await git(["rev-parse", "--show-toplevel"])).trim();
   const tags = await withDeployKey(repository, (push) =>
     tagReleases({
       github,
@@ -190,8 +211,6 @@ async function main(): Promise<void> {
       root,
       fetchInfo: (url) => fetch(url),
       pushTag: tagPusher(push, root),
-      commits: releaseCommits(),
-      policy: loadPolicy(root),
     }),
   );
   if (tags.length === 0) {

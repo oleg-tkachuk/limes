@@ -18,7 +18,7 @@
 // its head cannot be fetched into this clone, or when its branch is not one release
 // commit cut from main's history: there is no plan base to judge from.
 //
-// It acts through GH_TOKEN, AUTOMERGE_TOKEN in release-stale.yaml, as
+// It acts through GH_TOKEN, the app's token in release-stale.yaml, as
 // release-plan.ts does. Without it, it warns and does nothing.
 
 import { info, notice, summarize, warning } from "./lib/actions.ts";
@@ -105,7 +105,7 @@ export async function checkReleasePlan(c: Checker): Promise<Verdict> {
 async function main(): Promise<void> {
   const token = optionalEnv("GH_TOKEN");
   if (token === undefined) {
-    warning("AUTOMERGE_TOKEN is not set; the release pull request is not checked (see release-stale.yaml)");
+    warning("neither the GitHub App nor AUTOMERGE_TOKEN is set up; the release pull request is not checked (see release-stale.yaml)");
     return;
   }
   const repository = requireEnv("GITHUB_REPOSITORY");

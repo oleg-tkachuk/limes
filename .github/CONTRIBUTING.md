@@ -154,8 +154,9 @@ whose counters drift fails it.
   is vouched for by, and what says `main` is green. Mark a pull request
   draft to hold it.
 - Renovate's own pull requests are the exception: Renovate merges them
-  itself once green (`renovate.json`), those bumping workflow actions or
-  pinned tools included.
+  itself once green (`renovate.json`). One that changes `.github/` — a
+  workflow action, a pinned tool, the CI scripts' or the release tooling's
+  packages — waits for a person all the same.
 - Commit subjects follow
   [Conventional Commits](https://www.conventionalcommits.org): the release
   is computed from them (`feat` a minor; `fix`, `perf` and `security` a
@@ -203,8 +204,31 @@ GH_TOKEN=$(gh auth token) node .github/ci/repo-settings.ts
 ```
 
 It is idempotent, leaves visibility and secrets alone, lists any other
-ruleset rather than change it, and warns of `AUTOMERGE_TOKEN` or
-`RELEASE_DEPLOY_KEY` set on the repository instead of its environment.
+ruleset rather than change it, and warns of `AUTOMERGE_APP_KEY`,
+`AUTOMERGE_TOKEN` or `RELEASE_DEPLOY_KEY` set on the repository instead of
+its environment.
+
+The automation merges, and proposes releases, as a GitHub App of its own: an
+admin bypasses the ruleset on `main`, so a merge with the admin's token is
+held by the scripts alone, while the app is held by GitHub too. Make it once:
+
+1. [Register an app](https://github.com/settings/apps/new) for this account
+   only, its webhook off, with the repository permissions Contents and Pull
+   requests (read and write) and Actions (read).
+2. Install it on this repository alone, and add it to no ruleset's bypass
+   list.
+3. Generate a private key and store it, with the app's client ID, in the
+   `automerge` environment, leaving no copy behind:
+
+```bash
+gh variable set AUTOMERGE_APP_CLIENT_ID --repo oleg-tkachuk/limes --env automerge --body <client ID>
+gh secret set AUTOMERGE_APP_KEY --repo oleg-tkachuk/limes --env automerge < app.private-key.pem
+rm -f app.private-key.pem
+```
+
+Until then `AUTOMERGE_TOKEN`, a fine-grained token in the same environment,
+stands in. Once a pull request has been merged as the app, revoke that token
+and delete the secret.
 
 A release tag can be created only with a deploy key (the
 `release-tag-creation` ruleset). The release workflow pushes its tags with

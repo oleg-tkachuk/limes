@@ -32,6 +32,9 @@ import { reachesCode } from "./changes.ts";
 
 // OUTPUT_RELEASE is the step output release.yaml's later steps read.
 export const OUTPUT_RELEASE = "release";
+// OUTPUT_COMMIT is the step output naming the commit judged, which every
+// later job checks out.
+export const OUTPUT_COMMIT = "commit";
 
 // REMOTE and BRANCH are where the release catches up from.
 const REMOTE = "origin";
@@ -96,6 +99,7 @@ async function main(): Promise<void> {
     await catchUp();
   }
   setOutput(OUTPUT_RELEASE, String(await releasable(sha)));
+  setOutput(OUTPUT_COMMIT, (await git(["rev-parse", "HEAD"])).trim());
 }
 
 // releaseHeadArgs reads the command and the dispatched sha from args,

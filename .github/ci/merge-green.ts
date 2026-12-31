@@ -1,7 +1,7 @@
 // Merge the pull requests whose CI run just passed, at the head that run
 // tested, unless one of them is a person's to merge.
 //
-// Usage: GH_TOKEN=… REPO=owner/name HEAD_SHA=<sha> PULL_REQUESTS=<json> node merge-green.ts
+// Usage: GH_TOKEN=… REPO=owner/name HEAD_SHA=<sha> PULL_REQUESTS=<json> [AUTOMERGE_APP=<slug>] node merge-green.ts
 //
 // auto-merge.yaml runs this from main when ci.yaml completes green for a pull
 // request: HEAD_SHA is the commit that run tested and PULL_REQUESTS the
@@ -32,7 +32,7 @@ import { optionalEnv, requireEnv } from "./lib/env.ts";
 import { gitHubFor, type GitHub, type PullRequest, type PullRequestRun } from "./lib/github.ts";
 import { runMain } from "./lib/main.ts";
 import { CI_WORKFLOW, COMPLETED, RED, SUCCESS, requiredConclusion } from "./lib/runs.ts";
-import { BASE_BRANCH, canPush, changesCi, filesListedInFull, isRenovate, nestedModuleChange } from "./merge-policy.ts";
+import { BASE_BRANCH, changesCi, filesListedInFull, isRenovate, mayMerge, nestedModuleChange } from "./merge-policy.ts";
 
 // COMMIT_ID is a full commit id, the only HEAD_SHA a run passes.
 const COMMIT_ID = /^[0-9a-f]{40}$/;
@@ -110,8 +110,9 @@ export function unpassed(pr: PullRequest, run: PullRequestRun | undefined): stri
 // mergeIfGreen merges pull request number at headSha if its own CI run passed
 // and nothing leaves it for a person, and says why not otherwise. The merge
 // commit's body is the title that run checked, not the title now: one
-// edited since has a run of its own still to pass.
-export async function mergeIfGreen(github: GitHub, number: number, headSha: string): Promise<Decision> {
+// edited since has a run of its own still to pass. app is the slug of the
+// app the automation acts as, if it acts as one.
+export async function mergeIfGreen(github: GitHub, number: number, headSha: string, app?: string): Promise<Decision> {
   const decided = (merged: boolean, note: string): Decision => {
     notice(note);
     return { number, merged, note };
@@ -126,7 +127,7 @@ export async function mergeIfGreen(github: GitHub, number: number, headSha: stri
   if (failed !== undefined || run === undefined) {
     return decided(false, failed ?? "");
   }
-  if (!(await canPush(github, pr.author.login))) {
+  if (!(await mayMerge(github, pr.author, app))) {
     return decided(false, `#${number} is by ${pr.author.login}, who cannot push here; left for a person to merge`);
   }
   const refused = await filesRefusal(github, pr, headSha);
@@ -187,7 +188,7 @@ export function pullRequestNumbers(json: string): number[] {
 
 // mergeGreen decides every pull request of the run, in turn, unless main is
 // red.
-export async function mergeGreen(github: GitHub, headSha: string, pullRequests: string): Promise<Decision[]> {
+export async function mergeGreen(github: GitHub, headSha: string, pullRequests: string, app?: string): Promise<Decision[]> {
   if (!COMMIT_ID.test(headSha)) {
     throw new Error(`HEAD_SHA ${headSha} is not a commit id`);
   }
@@ -199,7 +200,7 @@ export async function mergeGreen(github: GitHub, headSha: string, pullRequests: 
       notice(`#${number}: ${red}`);
       decisions.push({ number, merged: false, note: red });
     } else {
-      decisions.push(await mergeIfGreen(github, number, headSha));
+      decisions.push(await mergeIfGreen(github, number, headSha, app));
     }
   }
   summarizeDecisions("Merge", decisions);
@@ -209,7 +210,7 @@ export async function mergeGreen(github: GitHub, headSha: string, pullRequests: 
 // mergeWaiting merges every open pull request whose own CI run passed at its
 // head: those a red main held back, once it is green again. One whose run did
 // not pass is left out of the summary: its own run's end decides it.
-export async function mergeWaiting(github: GitHub): Promise<Decision[]> {
+export async function mergeWaiting(github: GitHub, app?: string): Promise<Decision[]> {
   const decisions: Decision[] = [];
   if ((await mainIsRed(github)) !== undefined) {
     return decisions;
@@ -217,7 +218,7 @@ export async function mergeWaiting(github: GitHub): Promise<Decision[]> {
   for (const open of await github.openPullRequestsInto(BASE_BRANCH)) {
     const pr = await github.pullRequest(open.number);
     if (unpassed(pr, await ownRun(github, pr)) === undefined) {
-      decisions.push(await mergeIfGreen(github, pr.number, open.headSha));
+      decisions.push(await mergeIfGreen(github, pr.number, open.headSha, app));
     }
   }
   summarizeDecisions("Merge what waited for main", decisions);
@@ -227,10 +228,10 @@ export async function mergeWaiting(github: GitHub): Promise<Decision[]> {
 async function main(): Promise<void> {
   const token = optionalEnv("GH_TOKEN");
   if (token === undefined) {
-    warning("AUTOMERGE_TOKEN is not set; nothing merged (see auto-merge.yaml)");
+    warning("neither the GitHub App nor AUTOMERGE_TOKEN is set up; nothing merged (see auto-merge.yaml)");
     return;
   }
-  await mergeGreen(gitHubFor(token, requireEnv("REPO")), requireEnv("HEAD_SHA"), requireEnv("PULL_REQUESTS"));
+  await mergeGreen(gitHubFor(token, requireEnv("REPO")), requireEnv("HEAD_SHA"), requireEnv("PULL_REQUESTS"), optionalEnv("AUTOMERGE_APP"));
 }
 
 if (import.meta.main) {

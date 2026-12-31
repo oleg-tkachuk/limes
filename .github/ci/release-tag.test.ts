@@ -8,7 +8,7 @@ import { fakeData, fakeGitHub, type FakeData } from "./lib/fake-github.ts";
 import { releaseCommits } from "./lib/modules.ts";
 import type { Policy } from "./lib/release-policy.ts";
 import { tempRepo, type TempRepo } from "./lib/temp-repo.ts";
-import { followWithCandidate, tagReleases, type Tagger } from "./release-tag.ts";
+import { followWithCandidate, refuseStale, tagReleases, type Tagger } from "./release-tag.ts";
 
 const RELEASE = new URL("../release", import.meta.url).pathname;
 const REPOSITORY = "example/limes";
@@ -67,10 +67,8 @@ describe("tagReleases", () => {
   });
   afterEach(() => repo.cleanup());
 
-  function tagger(policy: Policy = NEVER_DUE): Tagger {
+  function tagger(): Tagger {
     return {
-      commits: releaseCommits(),
-      policy,
       github: fakeGitHub(data),
       repository: REPOSITORY,
       root: repo.dir,
@@ -82,6 +80,8 @@ describe("tagReleases", () => {
       pushTag: async (tag) => void data.tags.add(tag),
     };
   }
+
+  const check = (policy: Policy = NEVER_DUE) => refuseStale({ root: repo.dir, commits: releaseCommits(), policy });
 
   const tagged = async (tag: string) => (await repo.run("rev-list", "-n", "1", tag)).trim();
 
@@ -110,31 +110,31 @@ describe("tagReleases", () => {
     await repo.run(...IDENTITY, "merge", "--quiet", "--no-ff", "-m", MERGE_MESSAGE, "release/next");
   }
 
-  const initialTags = ["v0.1.0", `${PGSTORE}/v0.1.0`];
-
-  test("refuses a plan merged after a commit that releases a module of it, and tags nothing", async () => {
+  test("refuses a plan merged after a commit that releases a module of it", async () => {
     await mergedAfter([`${PGSTORE}/break.go`, `fix(${PGSTORE})!: a break after the plan`]);
-    await assert.rejects(tagReleases(tagger()), (err: Error) => {
+    await assert.rejects(check(), (err: Error) => {
       assert.match(err.message, /fix\(pgstore\)!: a break after the plan/);
       assert.match(err.message, /pgstore\/v0\.1\.1/);
       assert.match(err.message, /which the plan releases/);
       assert.match(err.message, /Revert the release pull request's merge/);
       return true;
     });
-    assert.deepEqual([...data.tags], initialTags, "no tag is pushed");
-    assert.equal((await repo.run("tag", "--list", "v0.2.0", `${PGSTORE}/v0.1.1`)).trim(), "", "no tag is made");
-    assert.deepEqual(data.published, []);
   });
 
   test("refuses a plan merged after a commit that makes a module it leaves out due", async () => {
     await mergedAfter(["otelmetric/fix.go", "fix(otelmetric): a fix after the plan"]);
-    await assert.rejects(tagReleases(tagger(EVERY_COMMIT_DUE)), /fix\(otelmetric\): a fix after the plan.*leaves out and it makes due/);
-    assert.deepEqual([...data.tags], initialTags);
+    await assert.rejects(check(EVERY_COMMIT_DUE), /fix\(otelmetric\): a fix after the plan.*leaves out and it makes due/);
   });
 
-  test("tags a plan merged after commits that release nothing, or leave a module out of it short of due", async () => {
+  test("lets pass a plan merged after commits that release nothing, or leave a module out of it short of due", async () => {
     await mergedAfter(["README.md", "docs: a word"], ["tools/x.txt", "chore: a chore"], ["otelmetric/fix.go", "fix(otelmetric): a fix"]);
-    assert.deepEqual(await tagReleases(tagger(NEVER_DUE)), ["v0.2.0", `${PGSTORE}/v0.1.1`]);
+    await check();
+  });
+
+  test("lets pass a plan nothing followed, and no plan at all", async () => {
+    await check(EVERY_COMMIT_DUE);
+    await tagReleases(tagger());
+    await check(EVERY_COMMIT_DUE);
   });
 
   test("tags nothing once every entry is tagged", async () => {

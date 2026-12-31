@@ -37,9 +37,9 @@
 // next run to make again. The draft is the plan's to set: one a person made
 // a draft by hand is made ready by the next plan of no major.
 //
-// It acts through GH_TOKEN, AUTOMERGE_TOKEN in release.yaml: a branch pushed
+// It acts through GH_TOKEN, the app's token in release.yaml: a branch pushed
 // with the workflow's own token would start no CI. Without it, it warns and
-// does nothing. semantic-release's dry runs read the same token.
+// does nothing. semantic-release's dry runs are handed no token.
 
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -54,7 +54,7 @@ import { changedPaths, git } from "./lib/git.ts";
 import { gitHubFor, type GitHub, type PullRequestText } from "./lib/github.ts";
 import { runMain } from "./lib/main.ts";
 import { pushAs } from "./lib/push.ts";
-import { DRY_RUN_ARG, semanticRelease } from "./lib/semantic-release.ts";
+import { semanticRelease } from "./lib/semantic-release.ts";
 import { FOLLOWERS, buildsOnRequired, compareVersions, raise, requiredLimes, tidyFollowers, type Build } from "./lib/go-modules.ts";
 import { ROOT_MODULE, releaseCommits, releasedModules, selectModule, type Module, type ReleaseCommits } from "./lib/modules.ts";
 import { STABLE_MAJOR, nextVersion, parseVersion } from "./lib/prerelease.ts";
@@ -461,7 +461,7 @@ function draftNote(p: Proposed): string {
 async function main(): Promise<void> {
   const token = optionalEnv("GH_TOKEN");
   if (token === undefined) {
-    warning("AUTOMERGE_TOKEN is not set; no release is proposed (see release.yaml)");
+    warning("neither the GitHub App nor AUTOMERGE_TOKEN is set up; no release is proposed (see release.yaml)");
     return;
   }
   const repository = requireEnv("GITHUB_REPOSITORY");
@@ -475,7 +475,7 @@ async function main(): Promise<void> {
     manual: optionalEnv("MANUAL") === "true",
     only: module === ALL_MODULES ? undefined : module,
     today: today(),
-    dryRun: dryRunNotes(semanticRelease(root, token, [DRY_RUN_ARG]), requireEnv("RUNNER_TEMP")),
+    dryRun: dryRunNotes(semanticRelease(root), requireEnv("RUNNER_TEMP")),
     buildsOnRequired: (m: Module) => buildsOnRequired(join(root, m.dir)),
     github: gitHubFor(token, repository),
     push: pushAs(token, repository, root),

@@ -34,7 +34,7 @@ import {
 
 const WORKFLOWS = new URL("../workflows/", import.meta.url);
 
-type Workflow = { jobs: Record<string, { name?: string; environment?: string | { name: string } }> };
+type Workflow = { jobs: Record<string, { name?: string; environment?: string | { name: string }; steps?: { uses?: string; env?: Record<string, string> }[] }> };
 const workflows = (): Workflow[] =>
   readdirSync(WORKFLOWS)
     .filter((f) => f.endsWith(".yaml"))
@@ -79,6 +79,23 @@ test("every environment secret is read only by jobs deploying to its environment
   }
   assert.deepEqual([...read].sort(), Object.keys(ENVIRONMENT_SECRETS).sort());
   for (const env of Object.values(ENVIRONMENT_SECRETS)) assert.ok(ENVIRONMENTS.includes(env), `${env} is no environment the run restricts`);
+});
+
+// The automation acts as the app where there is one: a job reading the token
+// that stands in for it prefers the app's own, taken in its last step but one,
+// after every step that could keep it.
+test("every job acting through AUTOMERGE_TOKEN takes the app's token first", () => {
+  let jobs = 0;
+  for (const w of workflows()) {
+    for (const [id, job] of Object.entries(w.jobs)) {
+      if (!JSON.stringify(job).includes("secrets.AUTOMERGE_TOKEN")) continue;
+      jobs++;
+      const [take, act] = (job.steps ?? []).slice(-2);
+      assert.match(take?.uses ?? "", /^actions\/create-github-app-token@/, `job ${id}`);
+      assert.equal(act?.env?.["GH_TOKEN"], "${{ steps.app.outputs.token || secrets.AUTOMERGE_TOKEN }}", `job ${id}`);
+    }
+  }
+  assert.ok(jobs > 0);
 });
 
 test("a repository secret that belongs in an environment is warned of, and only such a one", () => {
