@@ -1,11 +1,9 @@
 name: CodeQL
 
-# Static analysis of the Go module and of these workflows, reported as code
-# scanning alerts. Separate from ci.yaml: an alert is triaged on the Security
-# tab rather than blocking a merge.
+# Static analysis of every Go module, tests included, and of these workflows,
+# reported as code scanning alerts. Separate from ci.yaml: an alert is triaged
+# on the Security tab rather than blocking a merge.
 
-# A change that touches only documentation or the Taskfile analyses nothing
-# new; paths-ignore skips the run. The weekly schedule still covers everything.
 on:
   push:
     branches: [main]
@@ -47,6 +45,9 @@ jobs:
     permissions:
       contents: read
       security-events: write
+    env:
+      # The Go extractor leaves the tests out unless told so.
+      CODEQL_EXTRACTOR_GO_OPTION_EXTRACT_TESTS: "true"
     strategy:
       fail-fast: false
       matrix:
@@ -62,24 +63,19 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache-dependency-path: go.sum
+          cache-dependency-path: "**/go.sum"
 
       - name: Initialise CodeQL
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.language == 'go' && 'manual' || 'none' }}
+          # autobuild finds every go.mod by itself, so a new module is analysed
+          # without an edit here. A build by hand never brings the tests in:
+          # CodeQL then reads the packages go build names alone.
+          build-mode: ${{ matrix.language == 'go' && 'autobuild' || 'none' }}
           # The default suite plus the security queries of lower precision: a
           # capability library is worth the extra alerts to triage.
           queries: security-extended
-
-      # The tests too, compiled by a test run that runs nothing, so CodeQL
-      # sees their code.
-      - name: Build the module
-        if: matrix.language == 'go'
-        run: |
-          go build ./...
-          go test -count=1 -run '^$' ./...
 
       - name: Analyze
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
