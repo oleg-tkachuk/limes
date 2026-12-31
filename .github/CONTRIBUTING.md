@@ -82,9 +82,11 @@ pull request.
 
 Every module is released from one commit
 ([ADR-0016](../docs/adr/0016-one-release-commit.md)). After a green push
-to `main`, the release workflow proposes one release pull request
-(`chore(release): …`) once a module is due under
-`.github/release/release-policy.json`, or when run by hand. It is merged
+to `main`, and once a day, the release workflow proposes one release pull
+request (`chore(release): …`) once a module is due under
+`.github/release/release-policy.json` — three features, five fixes, one
+that waited a week, a breaking change or a security fix —, or when run by
+hand. It is merged
 once green, or by hand for a major. It raises the limes requirement of
 every nested module changed since its last release to the limes it
 releases, so each is released with it, and adds each module's changelog

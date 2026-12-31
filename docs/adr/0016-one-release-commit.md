@@ -189,6 +189,22 @@ it:
    stale one tags nothing and fails the run naming the commits and the
    versions; the release merge is reverted, and the next plan counts them.
 
+## Amendment, 2026-12-31: Releases gathered
+
+With both thresholds of `release-policy.json` at 1, every fix and feature was
+a release: about 55 tags in December, 23 of them pgstore's. Each is a version a
+consumer weighs, and each costs two CI cycles and a bot's pull request.
+
+A module is now due once three features or five fixes are pending, or once
+the oldest pending commit is a week old (`maxAgeDays`). `release.yaml` runs
+once a day for the latter, so a module nobody pushes to is released too. A
+breaking change and a security fix are still released at once, and so is a
+Renovate update of a vulnerable dependency, whose subject ends in
+`[security]`. A run by hand still releases whatever is pending.
+
+The age is the plan's alone to weigh: a day passing does not stale a plan
+already made.
+
 ## Amendment, 2026-12-31: Stale plans, held once
 
 Layer 1 above took a workflow on every push to main, a script that judged

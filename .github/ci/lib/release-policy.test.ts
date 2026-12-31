@@ -7,11 +7,11 @@ import { describe, test } from "node:test";
 import { highestLevel, nextVersion, parseVersion } from "./prerelease.ts";
 import { Level, POLICY_FILE, isDue, isStableTag, loadPolicy, typeOf, type Pending, type Policy } from "./release-policy.ts";
 
-const POLICY: Policy = { minorCommits: 3, patchCommits: 5, immediateTypes: ["security", "build"] };
+const POLICY: Policy = { minorCommits: 3, patchCommits: 5, maxAgeDays: 7, immediateTypes: ["security", "build"] };
 const REPO_ROOT = new URL("../../../", import.meta.url).pathname;
 
-function pending(subject: string, level: Level, breaking = false): Pending {
-  return { hash: "h", subject, type: typeOf(subject), breaking, level };
+function pending(subject: string, level: Level, breaking = false, date = "2026-12-01"): Pending {
+  return { hash: "h", subject, type: typeOf(subject), breaking, level, date };
 }
 
 describe("isDue", () => {
@@ -23,12 +23,26 @@ describe("isDue", () => {
     ["five patches", Array.from({ length: 5 }, (_, i) => pending(`fix: ${i}`, Level.Patch)), true],
     ["a security fix", [pending("security: seal", Level.Patch)], true],
     ["a dependency bump", [pending("build(pgstore): require limes v0.2.0", Level.Patch)], true],
+    ["Renovate's security update", [pending("chore(deps): update x to v2 [SECURITY]", Level.Patch)], true],
+    ["a subject that only mentions one", [pending("fix: read [security] sections", Level.Patch)], false],
     ["a breaking change", [pending("feat!: change", Level.Minor, true)], true],
     ["a major", [pending("feat: change", Level.Major)], true],
     ["two minors and four patches", [pending("feat: a", Level.Minor), pending("feat: b", Level.Minor), ...Array.from({ length: 4 }, (_, i) => pending(`fix: ${i}`, Level.Patch))], false],
   ];
   for (const [name, commits, want] of cases) {
     test(name, () => assert.equal(isDue(commits, POLICY).due, want));
+  }
+
+  const old = pending("fix: a", Level.Patch, false, "2026-12-01");
+  const recent = pending("fix: b", Level.Patch, false, "2026-12-07");
+  for (const [name, commits, today, want] of [
+    ["one fix, six days old", [old], "2026-12-07", false],
+    ["one fix, seven days old", [old], "2026-12-08", true],
+    ["the oldest counts", [recent, old], "2026-12-08", true],
+    ["no day to count to", [old], undefined, false],
+    ["nothing pending, whatever the day", [], "2026-12-08", false],
+  ] as const) {
+    test(name, () => assert.equal(isDue(commits, POLICY, today).due, want));
   }
 });
 
@@ -50,18 +64,19 @@ describe("loadPolicy", () => {
     assert.ok(policy.minorCommits > 0 && policy.patchCommits > 0);
     assert.ok(policy.immediateTypes.includes("security"));
   });
-  // Every commit that cuts a release of a module releases it: one fix
-  // bumps its patch, one feature its minor.
-  for (const [name, commit] of [
-    ["one fix", pending("fix(pgstore): a", Level.Patch)],
-    ["one feature", pending("feat(pgstore): a", Level.Minor)],
+  // One fix or feature waits for others, a security fix for nothing.
+  for (const [name, commit, want] of [
+    ["gathers a fix", pending("fix(pgstore): a", Level.Patch), false],
+    ["gathers a feature", pending("feat(pgstore): a", Level.Minor), false],
+    ["releases a security fix at once", pending("security(pgstore): a", Level.Patch), true],
   ] as const) {
-    test(`the repository's own releases ${name}`, () => assert.equal(isDue([commit], loadPolicy(REPO_ROOT)).due, true));
+    test(`the repository's own ${name}`, () => assert.equal(isDue([commit], loadPolicy(REPO_ROOT)).due, want));
   }
   for (const [name, body] of [
-    ["a zero threshold", { minorCommits: 0, patchCommits: 5, immediateTypes: [] }],
-    ["a fraction", { minorCommits: 1.5, patchCommits: 5, immediateTypes: [] }],
-    ["no immediate types", { minorCommits: 3, patchCommits: 5 }],
+    ["a zero threshold", { minorCommits: 0, patchCommits: 5, maxAgeDays: 7, immediateTypes: [] }],
+    ["a fraction", { minorCommits: 1.5, patchCommits: 5, maxAgeDays: 7, immediateTypes: [] }],
+    ["no age", { minorCommits: 3, patchCommits: 5, immediateTypes: [] }],
+    ["no immediate types", { minorCommits: 3, patchCommits: 5, maxAgeDays: 7 }],
   ] as const) {
     test(`refuses ${name}`, () => {
       const dir = mkdtempSync(join(tmpdir(), "limes-policy-"));

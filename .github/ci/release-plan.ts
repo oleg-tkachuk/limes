@@ -93,7 +93,8 @@ export interface Planner {
   manual: boolean;
   // only names the one module asked for; undefined for every one.
   only: string | undefined;
-  // today dates the notes a plan writes itself, YYYY-MM-DD.
+  // today dates the notes a plan writes itself, YYYY-MM-DD, and is what the
+  // policy counts a commit's wait to.
   today: string;
   // dryRun is the notes module's next release would have, heading first,
   // or undefined when no commit since its last release releases anything.
@@ -115,7 +116,7 @@ export async function planReleases(p: Planner): Promise<Planned[]> {
   for (const name of names.filter((n) => p.only === undefined || n === p.only)) {
     const module = selectModule(p.root, name);
     if (!p.manual) {
-      const due = isDue(await pendingCommits(module, "HEAD", p.commits, p.root), p.policy);
+      const due = isDue(await pendingCommits(module, "HEAD", p.commits, p.root), p.policy, p.today);
       info(`${name}: ${due.reason}`);
       if (!due.due) {
         continue;
