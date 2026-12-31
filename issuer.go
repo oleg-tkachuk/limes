@@ -14,6 +14,7 @@ import (
 
 	"github.com/oleg-tkachuk/limes/dpop"
 	"github.com/oleg-tkachuk/limes/internal/errs"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 	"github.com/oleg-tkachuk/limes/jwks"
 )
 
@@ -251,7 +252,7 @@ func (i *Issuer) Issue(ctx context.Context, req IssueRequest) (IssueResult, erro
 	res, err := result(i.issue(ctx, req))
 	if err != nil {
 		i.refused(ctx, IssuerOperationIssue, start, uuid.Nil(), err,
-			slog.String(logKeySubject, req.Subject.Subject), slog.String(logKeyTenant, req.Subject.TenantID.String()))
+			logsafe.String(logKeySubject, req.Subject.Subject), slog.String(logKeyTenant, req.Subject.TenantID.String()))
 		return IssueResult{}, err
 	}
 	i.issued(ctx, IssuerOperationIssue, start, res.Capability)
@@ -721,7 +722,7 @@ func (i *Issuer) Delegate(ctx context.Context, req DelegateRequest) (IssueResult
 	res, err := result(i.delegate(ctx, req))
 	if err != nil {
 		i.refused(ctx, IssuerOperationDelegate, start, req.Parent.c.ID, err,
-			slog.String(logKeySubject, req.Subject.Subject))
+			logsafe.String(logKeySubject, req.Subject.Subject))
 		return IssueResult{}, err
 	}
 	i.issued(ctx, IssuerOperationDelegate, start, res.Capability)

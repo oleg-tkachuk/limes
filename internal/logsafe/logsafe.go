@@ -18,7 +18,7 @@ func String(key, value string) slog.Attr {
 // Error is err under key, its text's line breaks escaped. The value is still
 // an error, and matches what err matches.
 func Error(key string, err error) slog.Attr {
-	return slog.Any(key, &escaped{err: err})
+	return slog.Any(key, &escaped{err: err}) //nolint:forbidigo // its text is escaped
 }
 
 // escaped is an error whose text is on one line.

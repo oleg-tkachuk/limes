@@ -34,6 +34,7 @@ import (
 
 	"github.com/oleg-tkachuk/limes/internal/errs"
 	"github.com/oleg-tkachuk/limes/internal/jose"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 	"github.com/oleg-tkachuk/limes/internal/rfc3986"
 	"github.com/oleg-tkachuk/limes/internal/storable"
 )
@@ -903,12 +904,12 @@ func (c *MemoryReplayCache) Seen(ctx context.Context, e ReplayEntry) (bool, erro
 	}
 	if n := c.perHolder[holder]; n >= c.maxPerHolder {
 		c.log.WarnContext(ctx, "dpop: replay cache refused a proof: its holder is past its share",
-			slog.String(logKeyHolder, holder), slog.Int(logKeyShare, c.maxPerHolder))
+			logsafe.String(logKeyHolder, holder), slog.Int(logKeyShare, c.maxPerHolder))
 		return false, fmt.Errorf("%w: holder %q has %d live proof ids", ErrReplayQuota, holder, n)
 	}
 	if len(c.seen) >= c.maxEntries {
 		c.log.WarnContext(ctx, "dpop: replay cache refused a proof: the cache is full",
-			slog.String(logKeyHolder, holder), slog.Int(logKeyEntries, c.maxEntries))
+			logsafe.String(logKeyHolder, holder), slog.Int(logKeyEntries, c.maxEntries))
 		return false, fmt.Errorf("%w: the cache holds %d live proof ids", ErrReplayQuota, c.maxEntries)
 	}
 	c.seen[k] = expires

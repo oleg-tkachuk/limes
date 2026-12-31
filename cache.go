@@ -13,6 +13,7 @@ import (
 	"uuid"
 
 	"github.com/oleg-tkachuk/limes/internal/errs"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 	"github.com/oleg-tkachuk/limes/internal/ttlcache"
 )
 
@@ -357,7 +358,7 @@ func withStaleLog(c ttlcache.Config, logger *slog.Logger, kind string) ttlcache.
 	now := c.Now
 	c.OnStale = func(at time.Time, cause error) {
 		logger.Warn("limes: revocation upstream failed; serving a stale cached answer",
-			slog.String(logKeyKind, kind), slog.Duration(logKeyAge, now().Sub(at)), slog.Any(logKeyError, cause))
+			slog.String(logKeyKind, kind), slog.Duration(logKeyAge, now().Sub(at)), logsafe.Error(logKeyError, cause))
 	}
 	return c
 }

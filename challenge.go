@@ -11,6 +11,7 @@ import (
 
 	"github.com/oleg-tkachuk/limes/dpop"
 	"github.com/oleg-tkachuk/limes/internal/httpx"
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 	"github.com/oleg-tkachuk/limes/jwks"
 )
 
@@ -211,7 +212,7 @@ func (v *Verifier) ErrorResponse(ctx context.Context, err error, scheme AuthSche
 		nonce, nerr := v.DPoPNonce(ctx)
 		if nerr != nil {
 			v.logger().ErrorContext(ctx, "limes: no DPoP nonce for a use_dpop_nonce challenge; answering the server's failure",
-				slog.Any(logKeyError, nerr), slog.String(logKeyReason, string(rule.reason)))
+				logsafe.Error(logKeyError, nerr), slog.String(logKeyReason, string(rule.reason)))
 			return serverAnswer(nerr)
 		}
 		resp.DPoPNonce = nonce

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"time"
 	"uuid"
+
+	"github.com/oleg-tkachuk/limes/internal/logsafe"
 )
 
 // Revoker is the admin plane's way to revoke: one capability, the
@@ -106,8 +108,8 @@ func (r *Revoker) Revoke(ctx context.Context, req RevokeRequest) (RevokeResult, 
 	start := time.Now()
 	attrs := []slog.Attr{
 		slog.String(logKeyCapability, req.CapabilityID.String()),
-		slog.String(logKeyActor, req.Actor),
-		slog.String(logKeyNote, req.Note),
+		logsafe.String(logKeyActor, req.Actor),
+		logsafe.String(logKeyNote, req.Note),
 		slog.Bool(logKeyCascade, req.CascadeChildren),
 	}
 	res, err := clearedAfter(r.clearer(func(c *RevocationCache) { c.ClearRevoked(req.CapabilityID) }), func() (RevokeResult, error) {
@@ -151,7 +153,7 @@ func (r *Revoker) RevokeMatching(ctx context.Context, req RevokeMatchingRequest)
 	}
 	attrs = append(attrs,
 		slog.Int64(logKeyRevoked, res.Revoked),
-		slog.Any(logKeyTenants, tenants),
+		slog.Any(logKeyTenants, tenants), //nolint:forbidigo // a list of ids
 		slog.Bool(logKeyMore, res.More))
 	r.revoked(ctx, start, RevokedEvent{
 		Operation: RevokerOperationRevokeMatching, TenantID: req.TenantID,
@@ -169,8 +171,8 @@ func (r *Revoker) RevokeBiscuit(ctx context.Context, req RevokeBiscuitRequest) (
 	id := req.Copy.CapabilityID()
 	attrs := []slog.Attr{
 		slog.String(logKeyCapability, id.String()),
-		slog.String(logKeyActor, req.Actor),
-		slog.String(logKeyNote, req.Note),
+		logsafe.String(logKeyActor, req.Actor),
+		logsafe.String(logKeyNote, req.Note),
 	}
 	if r.biscuits == nil {
 		r.refused(ctx, start, RevokerErrorEvent{Operation: RevokerOperationRevokeBiscuit, CapabilityID: id, Err: errNoRevokerBiscuits}, attrs)
@@ -235,11 +237,11 @@ func matchingAttrs(req RevokeMatchingRequest) []slog.Attr {
 		{logKeySubjectIssuer, req.SubjectIssuer},
 	} {
 		if s.value != "" {
-			attrs = append(attrs, slog.String(s.key, s.value))
+			attrs = append(attrs, logsafe.String(s.key, s.value))
 		}
 	}
 	if req.RunID != uuid.Nil() {
 		attrs = append(attrs, slog.String(logKeyRun, req.RunID.String()))
 	}
-	return append(attrs, slog.String(logKeyActor, req.Actor), slog.String(logKeyNote, req.Note))
+	return append(attrs, logsafe.String(logKeyActor, req.Actor), logsafe.String(logKeyNote, req.Note))
 }
