@@ -152,8 +152,9 @@ whose counters drift fails it.
   is vouched for by, and what says `main` is green. Mark a pull request
   draft to hold it.
 - Renovate's own pull requests are the exception: Renovate merges them
-  itself once green (`renovate.json`), those bumping workflow actions or
-  pinned tools included.
+  itself once green (`renovate.json`). One that changes `.github/` — a
+  workflow action, a pinned tool, the CI scripts' or the release tooling's
+  packages — waits for a person all the same.
 - Commit subjects follow
   [Conventional Commits](https://www.conventionalcommits.org): the release
   is computed from them (`feat` a minor; `fix`, `perf` and `security` a
