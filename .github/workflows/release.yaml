@@ -271,3 +271,35 @@ jobs:
           GIT_COMMITTER_NAME: github-actions[bot]
           GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
         run: node .github/ci/release-plan.ts
+
+  # Opens an issue when a run on main fails, and closes it once one passes:
+  # nobody waits on a daily run. See .github/ci/schedule-health.ts.
+  report:
+    name: Report the result
+    needs: [release, propose-release]
+    if: "!cancelled() && github.ref == 'refs/heads/main'"
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write # the issue that says this workflow fails
+    steps:
+      - name: Check out the scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/ci
+            .github/actions
+
+      - name: Set up the CI scripts
+        uses: ./.github/actions/setup-ci
+
+      - name: Report the result
+        env:
+          ISSUES_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.workflow }}
+          NEEDS: ${{ toJSON(needs) }}
+          HEAD_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node .github/ci/schedule-health.ts
